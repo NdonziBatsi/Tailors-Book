@@ -1,6 +1,7 @@
 // Order Book offline cache. Bump VERSION when you change the app files.
-const VERSION = "order-book-v4";
-const CORE = ["./", "index.html", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png"];
+const VERSION = "order-book-v5";
+const CORE = ["./", "index.html", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png",
+  "firebase-config.js", "vendor/firebase-app-compat.js", "vendor/firebase-auth-compat.js", "vendor/firebase-firestore-compat.js"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(CORE)).then(() => self.skipWaiting()));
@@ -17,8 +18,8 @@ self.addEventListener("fetch", e => {
   const req = e.request;
   if (req.method !== "GET") return;
   const url = new URL(req.url);
-  // Never cache calls to Gemini.
-  if (url.hostname === "generativelanguage.googleapis.com") return;
+  // Never cache calls to Gemini or Firebase; Firestore keeps its own offline copy.
+  if (url.hostname === "generativelanguage.googleapis.com" || url.hostname.endsWith("googleapis.com") || url.hostname.endsWith("firebaseapp.com")) return;
 
   // The app page: try the network first so updates arrive, fall back to the cache offline.
   if (req.mode === "navigate") {

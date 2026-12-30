@@ -4,11 +4,20 @@ A free, offline web app for a tailor: clients and measurements, orders and stage
 
 ## How it works
 
-- **No server, no accounts.** Everything is stored on the phone in the browser's storage (IndexedDB). Nothing in this repository contains client data.
-- **Works offline** once opened. Scanning needs internet.
+- **Cloud storage with Firebase.** She signs in with email and password; records are kept in Firestore under `users/{her id}/` and sync to every device she signs in on. Nothing in this repository contains client data.
+- **Works offline.** Firestore keeps a copy on the device and syncs changes when the connection returns. The first sign-in, and scanning, need internet.
+- **Moving from the phone-only version:** after signing in on a device that has older records saved locally, the app offers to move them into the account.
 - **Install** from Chrome: menu → *Add to Home screen* (or *Install app* in Settings).
-- **Backups:** Settings → *Save backup* creates one `.json` file with all records and photos. Keep it in Google Drive or send it to yourself on WhatsApp. *Restore from backup* merges it back in, keeping whichever copy of each record is newer.
+- **Backups (optional extra copy):** Settings → *Save backup* creates one `.json` file with all records and photos. Keep it in Google Drive or send it to yourself on WhatsApp. *Restore from backup* merges it back in, keeping whichever copy of each record is newer.
 - **Scanning** uses Google's Gemini API free tier. Get a key at <https://aistudio.google.com/apikey> and paste it in Settings. The key is stored only on the phone and is never included in backups. The model defaults to `gemini-flash-latest` and can be changed in Settings.
+
+## Firebase setup
+
+1. In the Firebase console, add a **Web app** to the project and copy its config into `firebase-config.js`.
+2. **Authentication → Sign-in method:** enable **Email/Password**. Under **Settings → Authorised domains**, add `ndonzibatsi.github.io`.
+3. **Firestore Database:** create it in production mode, then paste `firestore.rules` into the **Rules** tab and publish. The rules let each signed-in person read and write only their own records.
+
+Photos, receipts and the logo are stored in Firestore as compressed images (each under 1 MB), so Firebase Storage isn't needed and everything fits the free Spark plan. The Firebase SDK (13.4.0, compat builds) is kept in `vendor/` so the app starts offline.
 
 ## Invoices
 
@@ -33,7 +42,7 @@ The same `index.html` is packaged as an Android app with [Capacitor](https://cap
 
 Signing needs two repository secrets: `ANDROID_KEYSTORE_B64` (the keystore, base64) and `ANDROID_KEYSTORE_PASSWORD`. Without them the workflow makes a debug build, which can't be updated in place. Keep the keystore safe: every future update must be signed with the same key.
 
-The app keeps its own records, separate from the browser version. To move across, save a backup in one and restore it in the other.
+The app and the web version share the same records once she signs in with the same account.
 
 ## Files
 
@@ -41,6 +50,9 @@ The app keeps its own records, separate from the browser version. To move across
 | --- | --- |
 | `index.html` | The whole app |
 | `sw.js` | Offline cache. Bump `VERSION` after changing files |
+| `firebase-config.js` | The Firebase web app settings |
+| `firestore.rules` | Security rules to paste into Firestore |
+| `vendor/` | Firebase SDK |
 | `manifest.webmanifest`, `icon*` | Install name and icons |
 | `package.json`, `capacitor.config.json`, `assets/` | Android app packaging and icon sources |
 

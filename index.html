@@ -159,12 +159,16 @@ code{font-family:var(--mono);font-size:.85em;background:var(--bg);padding:1px 5p
 <div class="toast" id="toast" hidden></div>
 <div class="viewer" id="viewer" hidden onclick="this.hidden=true"><img id="viewer-img" alt=""></div>
 
+<script src="vendor/firebase-app-compat.js"></script>
+<script src="vendor/firebase-auth-compat.js"></script>
+<script src="vendor/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
 <script>
 "use strict";
 const MEAS=[["neck","Neck"],["shoulder","Shoulder"],["bust","Bust / Chest"],["underbust","Under-bust"],["waist","Waist"],["hips","Hips"],["sleeve","Sleeve length"],["bicep","Bicep"],["wrist","Wrist"],["frontLength","Front length"],["backLength","Back length"],["dressLength","Dress length"],["skirtLength","Skirt length"],["trouserLength","Trouser length"],["inseam","Inseam"],["thigh","Thigh"]];
 const STATUSES=["Measured","Cutting","Sewing","Fitting","Ready","Collected"];
 const PHOTO_LABELS=["Fabric","Style reference","Fitting","Finished"];
-const LOW_STOCK=2, BACKUP_DAYS=7, DEFAULT_MODEL="gemini-flash-latest";
+const LOW_STOCK=2, BACKUP_DAYS=30, DEFAULT_MODEL="gemini-flash-latest";
 const COLS={clients:"clients",orders:"orders",fabrics:"fabrics",invoices:"invoices",expenses:"expenses"};
 const S={clients:{},orders:{},fabrics:{},invoices:{},expenses:{},eperiod:"month",ecat:"",scanMode:"page",draftExp:null,ifilter:"unpaid",iq:"",shop:{},photoUrls:{},view:"orders",id:null,ctx:null,filter:"active",q:"",cq:"",fq:"",scan:{status:"idle"},confirmDel:false,status:null,msgTpl:null,msgText:"",doc:null,confirmPay:null,confirmPhoto:null,uploading:false,fabPhoto:undefined,ready:false,importMsg:null,aiTest:null};
 const $=s=>document.querySelector(s);
@@ -201,16 +205,27 @@ const IDB={db:null,
     c.onsuccess=()=>{const cur=c.result;if(cur){out.push([cur.key,cur.value]);cur.continue()}};t.oncomplete=()=>res(out);t.onerror=()=>rej(t.error)})},
   clear(store){return this.run(store,"readwrite",s=>s.clear())}
 };
+/* ---------- Cloud storage: Firebase sign-in + Firestore ----------
+   Records live under users/{uid}/... in Firestore. The Firestore cache keeps everything on the device too,
+   so the app works offline and syncs when the connection comes back. Writes update the screen at once
+   and are not awaited, because offline they only finish once the phone is back online. */
+const CFG=window.FIREBASE_CONFIG||{};
+const cloudConfigured=()=>!!(window.firebase&&CFG.apiKey&&!/PASTE/.test(CFG.apiKey)&&CFG.projectId);
+let auth=null,fs=null,user=null,unsubs=[];
+const uref=()=>fs.collection("users").doc(user.uid);
+const dref=(col,id)=>uref().collection(col).doc(id);
+const jsonClean=o=>JSON.parse(JSON.stringify(o));
+function cloudWrite(pr){Promise.resolve(pr).catch(e=>{console.error(e);toast(e&&e.code==="permission-denied"?"Your account isn't allowed to save that. Sign out and sign in again.":"A change couldn't reach the cloud. It will try again when you're online.")})}
 async function put(col,id,data){
   id=id||newId();
-  const clean=JSON.parse(JSON.stringify(data));delete clean.id;
-  await IDB.put(col,id,clean);S[col][id]={...clean,id};askPersist();return id;
+  const clean=jsonClean(data);delete clean.id;
+  S[col][id]={...clean,id};
+  cloudWrite(dref(col,id).set(clean));
+  return id;
 }
 async function upd8(col,id,data){const prev=S[col][id]||{};return put(col,id,{...prev,...data})}
-async function del(col,id){await IDB.del(col,id);delete S[col][id]}
-async function saveShopData(d){S.shop={...S.shop,...d};await IDB.put("settings","shop",S.shop)}
-let persistAsked=false;
-function askPersist(){if(persistAsked)return;persistAsked=true;try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}}
+async function del(col,id){delete S[col][id];cloudWrite(dref(col,id).delete())}
+async function saveShopData(d){S.shop={...S.shop,...d};cloudWrite(dref("settings","shop").set(jsonClean(S.shop)))}
 
 /* photos: shrink before storing so the phone and backups stay small */
 async function shrinkImage(file,maxSide,quality){
@@ -220,13 +235,22 @@ async function shrinkImage(file,maxSide,quality){
   cv.getContext("2d").drawImage(bmp,0,0,cv.width,cv.height);URL.revokeObjectURL(bmp.src);
   return await new Promise(r=>cv.toBlob(r,"image/jpeg",quality));
 }
-async function savePhoto(file){
-  const blob=await shrinkImage(file,1600,0.8);const id="p"+newId();
-  await IDB.put("photos",id,blob);S.photoUrls[id]=URL.createObjectURL(blob);askPersist();return id;
+/* photos are stored in Firestore as data URLs, so each must stay under its 1 MB document limit */
+const PHOTO_MAX=600000;
+async function smallBlob(blob){
+  if(blob.size<=PHOTO_MAX&&blob.type==="image/jpeg")return blob;
+  let b=await shrinkImage(blob,1400,0.75);if(b.size>PHOTO_MAX)b=await shrinkImage(blob,1000,0.7);if(b.size>PHOTO_MAX)b=await shrinkImage(blob,800,0.6);
+  return b;
 }
-async function deletePhoto(id){try{await IDB.del("photos",id)}catch(e){}if(S.photoUrls[id])URL.revokeObjectURL(S.photoUrls[id]);delete S.photoUrls[id]}
+async function putPhoto(id,blob){
+  const url=await blobToDataUrl(blob);S.photoUrls[id]=url;
+  cloudWrite(dref("photos",id).set({data:url,createdAt:now()}));
+}
+async function savePhoto(file){const id="p"+newId();await putPhoto(id,await smallBlob(file));return id}
+async function deletePhoto(id){delete S.photoUrls[id];cloudWrite(dref("photos",id).delete())}
 
 function go(view,id=null,ctx=null){
+  S.confirmSignout=false;S.authMsg="";
   S.view=view;S.id=id;S.ctx=ctx;S.confirmDel=false;S.status=null;S.msgTpl=null;S.msgText="";S.confirmPay=null;S.confirmPhoto=null;S.fabPhoto=undefined;S.importMsg=null;S.aiTest=null;
   if(S.doc){URL.revokeObjectURL(S.doc.url);S.doc=null}
   render();window.scrollTo(0,0);
@@ -256,7 +280,7 @@ function backupNudge(){
   if(!has)return "";
   const last=S.shop.lastBackup;const days=last?Math.floor((Date.now()-new Date(last))/864e5):null;
   if(days!=null&&days<BACKUP_DAYS)return "";
-  return `<div class="note">${last?`Last backup was ${days} days ago.`:"You haven't saved a backup yet."} Your records live only on this phone. <a href="#" onclick="go('settings');return false">Save a backup</a> to Google Drive or WhatsApp.</div>`;
+  return `<div class="note info">Your records are safe in your account. For an extra copy you control, <a href="#" onclick="go('settings');return false">save a backup</a> once a month${last?` (last one ${days} days ago)`:""}.</div>`;
 }
 function welcome(){
   if(Object.keys(S.orders).length||Object.keys(S.clients).length||S.shop.name)return "";
@@ -281,7 +305,7 @@ function renderOrders(){
   const q=S.q.toLowerCase();
   let list=all.filter(filters[S.filter][1]).filter(o=>!q||(o.garment+" "+clientName(o)+" "+(o.fabric||"")).toLowerCase().includes(q));
   list.sort((a,b)=>(a.dueDate||"9999").localeCompare(b.dueDate||"9999"));
-  return `${welcome()}${backupNudge()}
+  return `${S.syncErr?`<div class="note">${esc(S.syncErr)}</div>`:""}${migrateBanner()}${welcome()}${backupNudge()}
   <div class="stats">
     <div class="stat"><b>${week.length}</b><span>due in 7 days</span></div>
     <div class="stat"><b>${ready.length}</b><span>ready to collect</span></div>
@@ -433,7 +457,7 @@ async function savePng(file,maxSide){
   const cv=document.createElement("canvas");cv.width=Math.round(img.naturalWidth*k);cv.height=Math.round(img.naturalHeight*k);
   cv.getContext("2d").drawImage(img,0,0,cv.width,cv.height);URL.revokeObjectURL(img.src);
   const blob=await new Promise(r=>cv.toBlob(r,"image/png"));const id="logo"+newId();
-  await IDB.put("photos",id,blob);S.photoUrls[id]=URL.createObjectURL(blob);return id;
+  await putPhoto(id,blob.size>PHOTO_MAX?await smallBlob(blob):blob);return id;
 }
 async function pickLogo(input){
   const f=input.files&&input.files[0];if(!f)return;
@@ -1214,6 +1238,12 @@ function renderSettings(){
   const last=S.shop.lastBackup;
   return `<h2>Settings</h2>
   <div class="panel">
+    <h3>Account</h3>
+    <p style="font-size:.9rem">Signed in as <b>${esc(user&&user.email)}</b>. Sign in with the same email on her other phones, tablets or computer to see the same records.</p>
+    <div class="row"><button class="btn" onclick="sendReset(user.email)">Change password</button><button class="btn danger" onclick="signOutNow()">${S.confirmSignout?"Tap again to sign out":"Sign out"}</button></div>
+    ${S.authMsg?`<div class="note info">${esc(S.authMsg)}</div>`:""}
+  </div>
+  <div class="panel">
     <h3>Shop details</h3>
     <span class="muted" style="font-size:.85rem">Shown on receipts, job cards and WhatsApp messages.</span>
     <div class="grid2"><label class="f">Shop name<input id="sh-name" value="${esc(S.shop.name)}" placeholder="Your business name"></label><label class="f">Shop phone<input id="sh-phone" type="tel" value="${esc(S.shop.phone)}"></label></div>
@@ -1245,7 +1275,7 @@ function renderSettings(){
 
   <div class="panel">
     <h3>Backup</h3>
-    <p class="muted" style="font-size:.9rem">Everything is stored on this phone only. Save a backup file each week and keep it in Google Drive or send it to yourself on WhatsApp. If you change phones, open the app on the new phone and restore the file.</p>
+    <p class="muted" style="font-size:.9rem">Your records are saved in your account and appear on every device you sign in on. A backup file is an extra copy you keep yourself, in Google Drive or on WhatsApp. Restoring one adds anything missing and keeps whichever copy of each record is newer.</p>
     <p style="font-size:.9rem">${last?`Last backup: <b>${esc(new Date(last).toLocaleDateString(undefined,{day:"numeric",month:"long",year:"numeric"}))}</b>`:"<b>No backup saved yet.</b>"}</p>
     <div class="row"><button class="btn primary" onclick="exportBackup()">Save backup</button>
       <label class="btn" for="imp-file">Restore from backup</label><input id="imp-file" type="file" accept=".json,application/json" hidden onchange="importBackup(this)"></div>
@@ -1295,7 +1325,7 @@ async function installApp(){if(!installEvt)return;installEvt.prompt();try{await 
 const blobToDataUrl=b=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=()=>rej(r.error);r.readAsDataURL(b)});
 async function exportBackup(){
   try{
-    const photos={};for(const [k,b] of await IDB.entries("photos"))photos[k]=await blobToDataUrl(b);
+    const photos={...S.photoUrls};
     const shop={...S.shop};delete shop.geminiKey;
     const data={app:"order-book",version:1,exportedAt:now(),clients:S.clients,orders:S.orders,fabrics:S.fabrics,invoices:S.invoices,expenses:S.expenses,shop,photos};
     const name=`order-book-backup-${today()}.json`;
@@ -1324,7 +1354,7 @@ async function importBackup(input){
     }
     for(const [id,url] of Object.entries(data.photos||{})){
       if(S.photoUrls[id])continue;
-      const blob=await (await fetch(url)).blob();await IDB.put("photos",id,blob);S.photoUrls[id]=URL.createObjectURL(blob);
+      const blob=await (await fetch(url)).blob();await putPhoto(id,blob.size>PHOTO_MAX?await smallBlob(blob):blob);
     }
     if(data.shop){const keep={geminiKey:S.shop.geminiKey,geminiModel:S.shop.geminiModel};await saveShopData({...data.shop,...Object.fromEntries(Object.entries(keep).filter(([,v])=>v))})}
     await loadLogo();S.importMsg=`Restored. ${added} records added, ${updated} updated. Records already on this phone that were newer were kept.`;
@@ -1456,6 +1486,124 @@ async function saveScan(){
   }catch(e){S.status=errMsg(e);render()}
 }
 
+/* ---------- Sign-in ---------- */
+function renderSignin(){
+  const up=S.authMode==="up";
+  return `<div class="panel" style="max-width:420px;width:100%;margin:0 auto">
+    <h2>${up?"Create your account":"Sign in"}</h2>
+    <p class="muted" style="font-size:.9rem">${up?"Your records will be saved to this account and sync to every device you sign in on.":"Use the same email on all your devices to see the same records."}</p>
+    <label class="f">Email<input id="au-email" type="email" autocomplete="email" value="${esc(S.authEmail||"")}"></label>
+    <label class="f">Password<input id="au-pass" type="password" autocomplete="${up?"new-password":"current-password"}" onkeydown="if(event.key==='Enter')doAuth('${up?"up":"in"}')"></label>
+    ${up?`<span class="muted" style="font-size:.8rem">At least 6 characters.</span>`:""}
+    ${S.authMsg?`<div class="note ${S.authOk?"info":""}">${esc(S.authMsg)}</div>`:""}
+    <button class="btn primary" onclick="doAuth('${up?"up":"in"}')" ${S.authBusy?"disabled":""}>${S.authBusy?"Please wait…":up?"Create account":"Sign in"}</button>
+    <div class="row spread">
+      <button class="back" onclick="S.authMode='${up?"in":"up"}';S.authMsg='';S.authEmail=val('au-email');render()">${up?"I already have an account":"New here? Create an account"}</button>
+      ${up?"":`<button class="back" onclick="sendReset(val('au-email'))">Forgot password?</button>`}
+    </div>
+  </div>
+  <p class="muted" style="text-align:center;font-size:.8rem">The first sign-in needs internet. After that the app works offline too.</p>`;
+}
+function authErr(e){
+  const c=e&&e.code||"";
+  if(/invalid-credential|wrong-password|user-not-found|invalid-login/.test(c))return "That email and password don't match. Check them, or tap Forgot password.";
+  if(/email-already-in-use/.test(c))return "There's already an account with that email. Sign in instead.";
+  if(/weak-password/.test(c))return "Choose a password with at least 6 characters.";
+  if(/invalid-email|missing-email/.test(c))return "Enter a valid email address.";
+  if(/network-request-failed/.test(c))return "No internet connection. Signing in needs internet the first time.";
+  if(/too-many-requests/.test(c))return "Too many tries. Wait a few minutes and try again.";
+  if(/operation-not-allowed/.test(c))return "Email sign-in isn't switched on in Firebase yet.";
+  return "Signing in didn't work"+(e&&e.message?": "+e.message:".");
+}
+async function doAuth(kind){
+  const email=val("au-email"),pass=(document.getElementById("au-pass")||{}).value||"";
+  S.authEmail=email;S.authMsg="";S.authOk=false;
+  if(!email||!pass){S.authMsg="Enter your email and password.";return render()}
+  S.authBusy=true;render();
+  try{if(kind==="up")await auth.createUserWithEmailAndPassword(email,pass);else await auth.signInWithEmailAndPassword(email,pass)}
+  catch(e){S.authMsg=authErr(e)}
+  S.authBusy=false;if(!user)render();
+}
+async function sendReset(email){
+  if(!email){S.authMsg="Type your email first, then tap Forgot password.";S.authOk=false;return render()}
+  try{await auth.sendPasswordResetEmail(email);S.authMsg="We've emailed a link to set a new password. Check your inbox and spam folder.";S.authOk=true}
+  catch(e){S.authMsg=authErr(e);S.authOk=false}
+  render();
+}
+async function signOutNow(){
+  if(!S.confirmSignout){S.confirmSignout=true;return render()}
+  S.confirmSignout=false;await auth.signOut();
+}
+function renderNoCloud(){
+  return `<div class="panel"><h2>Almost ready</h2><p>The app hasn't been connected to its cloud database yet. Whoever set it up needs to add the Firebase details to <code>firebase-config.js</code>.</p></div>`;
+}
+
+/* ---------- Sync ---------- */
+function resetData(){Object.keys(COLS).forEach(c=>S[c]={});S.photoUrls={};S.shop={};brandLogoImg=null;S.migrate=null}
+function stopSync(){unsubs.forEach(u=>{try{u()}catch(e){}});unsubs=[]}
+function syncErr(e){console.error(e);S.syncErr=e&&e.code==="permission-denied"?"The cloud database refused to share your records. Check the Firestore security rules.":"Can't reach your records right now. Check your internet connection.";liveRender()}
+function startSync(){
+  resetData();S.syncErr=null;S.view="orders";S.firstSync=new Set();
+  const need=[...Object.keys(COLS),"photos","settings"];
+  const got=k=>{if(S.firstSync&&!S.firstSync.has(k)){S.firstSync.add(k);if(need.every(n=>S.firstSync.has(n))){S.firstSync=null;checkMigration()}}};
+  for(const col of Object.keys(COLS))unsubs.push(uref().collection(col).onSnapshot(snap=>{const m={};snap.forEach(d=>m[d.id]={...d.data(),id:d.id});S[col]=m;got(col);liveRender()},syncErr));
+  unsubs.push(uref().collection("photos").onSnapshot(snap=>{const m={};snap.forEach(d=>{const v=d.data();if(v&&v.data)m[d.id]=v.data});S.photoUrls=m;got("photos");
+    if(S.shop.logoId&&!logoReady())loadLogo().then(liveRender);else liveRender()},syncErr));
+  unsubs.push(dref("settings","shop").onSnapshot(d=>{const prevLogo=S.shop.logoId;S.shop=d.exists?d.data():{};got("settings");
+    if(S.shop.logoId!==prevLogo||(S.shop.logoId&&!logoReady()))loadLogo().then(liveRender);else liveRender()},syncErr));
+  S.ready=true;render();
+}
+const FORM_VIEWS=["orderForm","clientForm","fabricForm","invoiceForm","expenseForm","scan","settings","signin"];
+function liveRender(){
+  const a=document.activeElement;
+  const typing=a&&$("#main").contains(a)&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+  $("#shopname").textContent=S.shop.name||"Order Book";
+  if(FORM_VIEWS.includes(S.view)||typing||!S.ready)return;
+  render();
+}
+
+/* records saved on this device by the earlier, phone-only version */
+async function localData(){
+  try{
+    if(!indexedDB.databases)return null;
+    const dbs=await indexedDB.databases();if(!dbs.some(d=>d.name==="orderbook"))return null;
+    await IDB.open();const out={photos:[],shop:null};
+    for(const c of Object.keys(COLS)){try{out[c]=await IDB.entries(c)}catch(e){out[c]=[]}}
+    try{out.photos=await IDB.entries("photos")}catch(e){}
+    try{out.shop=await IDB.get("settings","shop")}catch(e){}
+    return out;
+  }catch(e){return null}
+}
+async function checkMigration(){
+  let done=false;try{done=localStorage.getItem("ob-moved-"+user.uid)==="1"}catch(e){}
+  if(done)return;
+  const L=await localData();if(!L)return;
+  const counts=Object.keys(COLS).map(c=>[c,L[c].filter(([id])=>!S[c][id]).length]).filter(([,n])=>n);
+  if(!counts.length)return;
+  S.migrate={L,counts};liveRender();if(S.view==="orders")render();
+}
+function migrateBanner(){
+  if(!S.migrate)return "";
+  const names={clients:"clients",orders:"orders",fabrics:"fabrics",invoices:"invoices",expenses:"expenses"};
+  return `<div class="panel" style="border-color:var(--tape)">
+    <h3>Records found on this device</h3>
+    <p style="font-size:.9rem">This device has ${S.migrate.counts.map(([c,n])=>`${n} ${names[c]}`).join(", ")} saved from before you signed in. Move them into your account so they appear on all your devices?</p>
+    ${S.migrate.busy?`<span class="muted">Moving your records… ${esc(S.migrate.busy)}</span>`:`<div class="row"><button class="btn primary" onclick="migrateNow()">Move them to my account</button><button class="btn" onclick="skipMigration()">Not now</button></div>`}
+  </div>`;
+}
+function skipMigration(){S.migrate=null;render()}
+async function migrateNow(){
+  const {L}=S.migrate;let n=0;const t0=Date.now();
+  const tick=()=>{if(Date.now()-t0>300){S.migrate.busy=n+" done";render()}};
+  try{
+    for(const c of Object.keys(COLS))for(const [id,rec] of L[c]){if(!S[c][id]){await put(c,id,rec);n++;tick()}}
+    for(const [id,blob] of L.photos){if(!S.photoUrls[id]){await putPhoto(id,blob.size>PHOTO_MAX?await smallBlob(blob):blob);n++;tick()}}
+    if(L.shop){const keep=Object.fromEntries(Object.entries(L.shop).filter(([k,v])=>v!=null&&v!==""&&(S.shop[k]==null||S.shop[k]==="")));if(Object.keys(keep).length)await saveShopData(keep)}
+    try{localStorage.setItem("ob-moved-"+user.uid,"1")}catch(e){}
+    S.migrate=null;await loadLogo();toast(n+" records moved to your account");render();
+  }catch(e){S.migrate.busy=null;toast("Moving stopped part way. Tap Move again to finish.");render()}
+}
+
 /* ---------- misc ---------- */
 function errMsg(e){
   if(e&&(e.name==="QuotaExceededError"||/quota/i.test(e.message||"")))return "Your phone is out of space for the app. Remove old photos or collected orders, then try again.";
@@ -1466,6 +1614,8 @@ function copy(t,msg){try{navigator.clipboard.writeText(t).then(()=>toast(msg||"C
 const TAB_OF={orders:"orders",order:"orders",orderForm:"orders",clients:"clients",client:"clients",clientForm:"clients",fabric:"fabric",fabricForm:"fabric",invoices:"invoices",invoice:"invoices",invoiceForm:"invoices",money:"money",expenses:"money",expenseForm:"money",scan:"scan",settings:"settings"};
 function render(){
   if(!S.ready)return;
+  const out=!user;$("nav.tabs").hidden=out;$("#tab-settings").hidden=out;
+  if(S.view==="signin"||S.view==="nocloud"){$("#main").innerHTML=S.view==="signin"?renderSignin():renderNoCloud();$("#shopname").textContent="Order Book";return}
   ["orders","clients","invoices","fabric","money","scan","settings"].forEach(t=>$("#tab-"+t).setAttribute("aria-current",TAB_OF[S.view]===t));
   const v={orders:renderOrders,order:renderOrder,clients:renderClients,client:renderClient,clientForm:renderClientForm,orderForm:renderOrderForm,fabric:renderFabric,fabricForm:renderFabricForm,invoices:renderInvoices,invoice:renderInvoice,invoiceForm:renderInvoiceForm,money:renderMoney,expenses:renderExpenses,expenseForm:renderExpenseForm,scan:renderScan,settings:renderSettings}[S.view];
   $("#main").innerHTML=v();
@@ -1478,14 +1628,17 @@ async function showUsage(){
 function renderKeep(id){const el=document.getElementById(id);const p=el.selectionStart;render();const n=document.getElementById(id);n.focus();try{n.setSelectionRange(p,p)}catch(e){}}
 
 (async()=>{
-  try{
-    await IDB.open();
-    for(const col of Object.keys(COLS))for(const [k,v] of await IDB.entries(col))S[col][k]={...v,id:k};
-    S.shop=(await IDB.get("settings","shop"))||{};
-    for(const [k,b] of await IDB.entries("photos"))S.photoUrls[k]=URL.createObjectURL(b);
-    S.ready=true;await loadLogo();render();
-  }catch(e){
-    $("#main").innerHTML=`<div class="note">This browser can't store records. Open the app in Chrome, and make sure you're not in an incognito tab.</div>`;
+  if(!cloudConfigured()){S.ready=true;S.view="nocloud";render()}
+  else{
+    try{
+      firebase.initializeApp(CFG);auth=firebase.auth();fs=firebase.firestore();
+      try{await fs.enablePersistence({synchronizeTabs:true})}catch(e){console.warn("Offline cache unavailable:",e&&e.code)}
+      auth.onAuthStateChanged(u=>{
+        stopSync();user=u;
+        if(u)startSync();
+        else{resetData();S.ready=true;S.authBusy=false;S.authMode="in";S.view="signin";render()}
+      });
+    }catch(e){console.error(e);$("#main").innerHTML=`<div class="note">The app couldn't start its cloud connection. Close it and open it again.</div>`}
   }
   // In the Android app, open WhatsApp, web and phone links outside the app
   if(isNative())document.addEventListener("click",e=>{

@@ -3,7 +3,7 @@ name: Build Android app
 on:
   push:
     branches: [main]
-    paths: ["index.html", "package.json", "capacitor.config.json", "assets/**", ".github/workflows/android.yml"]
+    paths: ["index.html", "firebase-config.js", "vendor/**", "package.json", "capacitor.config.json", "assets/**", ".github/workflows/android.yml"]
   workflow_dispatch:
 
 permissions:

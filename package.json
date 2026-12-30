@@ -4,7 +4,7 @@
   "private": true,
   "description": "Order Book: a tailor's record book, packaged as an Android app with Capacitor.",
   "scripts": {
-    "web": "node -e \"const fs=require('fs');fs.rmSync('www',{recursive:true,force:true});fs.mkdirSync('www');for(const f of ['index.html','manifest.webmanifest','icon.svg','icon-192.png','icon-512.png'])fs.copyFileSync(f,'www/'+f)\""
+    "web": "node -e \"const fs=require('fs');fs.rmSync('www',{recursive:true,force:true});fs.mkdirSync('www');for(const f of ['index.html','manifest.webmanifest','icon.svg','icon-192.png','icon-512.png','firebase-config.js'])fs.copyFileSync(f,'www/'+f);fs.cpSync('vendor','www/vendor',{recursive:true})\""
   },
   "dependencies": {
     "@capacitor/android": "7.6.11",
