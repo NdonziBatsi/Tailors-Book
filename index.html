@@ -1519,6 +1519,7 @@ function authErr(e){
   if(/network-request-failed/.test(c))return "No internet connection. Signing in needs internet the first time.";
   if(/too-many-requests/.test(c))return "Too many tries. Wait a few minutes and try again.";
   if(/operation-not-allowed/.test(c))return "Email sign-in isn't switched on in Firebase yet.";
+  if(/admin-restricted-operation/.test(c))return "New accounts are switched off for this app. Sign in with an existing account.";
   return "Signing in didn't work"+(e&&e.message?": "+e.message:".");
 }
 async function doAuth(kind){
