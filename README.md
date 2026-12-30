@@ -9,7 +9,7 @@ A free, offline web app for a tailor: clients and measurements, orders and stage
 - **Moving from the phone-only version:** after signing in on a device that has older records saved locally, the app offers to move them into the account.
 - **Install** from Chrome: menu → *Add to Home screen* (or *Install app* in Settings).
 - **Backups (optional extra copy):** Settings → *Save backup* creates one `.json` file with all records and photos. Keep it in Google Drive or send it to yourself on WhatsApp. *Restore from backup* merges it back in, keeping whichever copy of each record is newer.
-- **Scanning** uses Google's Gemini API free tier. Get a key at <https://aistudio.google.com/apikey> and paste it in Settings. The key is stored only on the phone and is never included in backups. The model defaults to `gemini-flash-latest` and can be changed in Settings.
+- **Scanning** uses Google's Gemini API free tier. A shared key is read from the Firestore document `config/app` (field `geminiKey`), which only signed-in accounts can read and nobody can change from the app. A user can still add her own key in Settings, which takes priority. Keys are never in the app's code or in backups. The model defaults to `gemini-flash-latest` and can be changed in Settings.
 
 ## Firebase setup
 

@@ -1,5 +1,5 @@
 // Order Book offline cache. Bump VERSION when you change the app files.
-const VERSION = "order-book-v6";
+const VERSION = "order-book-v7";
 const CORE = ["./", "index.html", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png",
   "firebase-config.js", "vendor/firebase-app-compat.js", "vendor/firebase-auth-compat.js", "vendor/firebase-firestore-compat.js"];
 

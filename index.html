@@ -1285,7 +1285,9 @@ function renderSettings(){
 
   <div class="panel">
     <h3>Page scanning (Google Gemini)</h3>
-    <p class="muted" style="font-size:.9rem">Scanning uses Google's free Gemini service to read handwriting. It needs a free key from Google, set up once.</p>
+    ${S.appCfg&&S.appCfg.geminiKey&&!S.shop.geminiKey?`<p style="font-size:.9rem"><b>Scanning is ready.</b> It's already set up for this app, so there's nothing to add here.</p>
+    <details><summary class="muted" style="font-size:.85rem;cursor:pointer">Use my own Gemini key instead</summary><div style="display:flex;flex-direction:column;gap:12px;margin-top:12px">`:`<div style="display:flex;flex-direction:column;gap:12px">`}
+    <p class="muted" style="font-size:.9rem">Scanning uses Google's free Gemini service to read handwriting${S.appCfg&&S.appCfg.geminiKey?". You can use your own free key from Google instead of the shared one":". It needs a free key from Google, set up once"}.</p>
     <ol class="howto" style="font-size:.9rem">
       <li>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> and sign in with a Google account.</li>
       <li>Tap <b>Create API key</b>, then copy it.</li>
@@ -1295,7 +1297,8 @@ function renderSettings(){
     <label class="f">Model<input id="ai-model" value="${esc(S.shop.geminiModel||DEFAULT_MODEL)}"></label>
     <div class="row"><button class="btn primary" onclick="saveAi()">Save and test</button>${S.shop.geminiKey?`<button class="btn danger" onclick="clearAi()">Remove key</button>`:""}</div>
     ${S.aiTest?`<div class="note ${S.aiTest.ok?"info":""}">${esc(S.aiTest.msg)}</div>`:""}
-    <span class="muted" style="font-size:.8rem">The key stays on this phone. On Google's free tier, Google may use what you send to improve its services, so only scan measurement pages and shop receipts.</span>
+    ${S.appCfg&&S.appCfg.geminiKey&&!S.shop.geminiKey?`</div></details>`:`</div>`}
+    <span class="muted" style="font-size:.8rem">Keys are kept in your account, not in the app's code. On Google's free tier, Google may use what you send to improve its services, so only scan measurement pages and shop receipts.</span>
   </div>
 
   ${isNative()?`<div class="panel"><h3>App updates</h3><p class="muted" style="font-size:.9rem">When there's a new version, download it here and open it. It installs over this one and keeps all your records.</p><a class="btn primary" style="align-self:flex-start" href="https://github.com/NdonziBatsi/tailors-book/releases/latest/download/order-book.apk">Download the latest version</a><span class="muted" style="font-size:.8rem">Save a backup first, just in case.</span></div>`:""}
@@ -1363,10 +1366,13 @@ async function importBackup(input){
 }
 
 /* ---------- Gemini ---------- */
+// Her own key (Settings) wins; otherwise the shared key kept in Firestore at config/app.
+const gKey=()=>(S.shop&&S.shop.geminiKey)||(S.appCfg&&S.appCfg.geminiKey)||"";
+const gModel=()=>(S.shop&&S.shop.geminiKey&&S.shop.geminiModel)||(S.appCfg&&S.appCfg.geminiModel)||(S.shop&&S.shop.geminiModel)||DEFAULT_MODEL;
 async function gemini(parts){
-  const key=S.shop.geminiKey;if(!key)throw {kind:"nokey"};
+  const key=gKey();if(!key)throw {kind:"nokey"};
   if(!navigator.onLine)throw {kind:"offline"};
-  const model=(S.shop.geminiModel||DEFAULT_MODEL).trim();
+  const model=gModel().trim();
   let res;
   try{
     res=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,{
@@ -1401,7 +1407,7 @@ let scanFile=null,scanUrl=null;
 function renderScan(){
   const sc=S.scan;
   if(sc.status==="review")return renderReview();
-  const noKey=!S.shop.geminiKey,rc=S.scanMode==="receipt";
+  const noKey=!gKey(),rc=S.scanMode==="receipt";
   return `<h2>Scan</h2>
   <div class="chips"><button class="chip" aria-pressed="${!rc}" onclick="S.scanMode='page';render()">Measurement page</button><button class="chip" aria-pressed="${rc}" onclick="S.scanMode='receipt';render()">Receipt</button></div>
   <p class="muted">${rc?"Take a photo of a receipt or till slip for something you bought for the shop. Gemini reads the shop, date, amount and items, then you check it before saving it as an expense.":"Take a photo of a page from your measurement book. Gemini reads the handwriting, then you check every value before anything is saved."}</p>
@@ -1539,7 +1545,7 @@ function renderNoCloud(){
 }
 
 /* ---------- Sync ---------- */
-function resetData(){Object.keys(COLS).forEach(c=>S[c]={});S.photoUrls={};S.shop={};brandLogoImg=null;S.migrate=null}
+function resetData(){Object.keys(COLS).forEach(c=>S[c]={});S.photoUrls={};S.shop={};S.appCfg={};brandLogoImg=null;S.migrate=null}
 function stopSync(){unsubs.forEach(u=>{try{u()}catch(e){}});unsubs=[]}
 function syncErr(e){console.error(e);S.syncErr=e&&e.code==="permission-denied"?"The cloud database refused to share your records. Check the Firestore security rules.":"Can't reach your records right now. Check your internet connection.";liveRender()}
 function startSync(){
@@ -1549,6 +1555,8 @@ function startSync(){
   for(const col of Object.keys(COLS))unsubs.push(uref().collection(col).onSnapshot(snap=>{const m={};snap.forEach(d=>m[d.id]={...d.data(),id:d.id});S[col]=m;got(col);liveRender()},syncErr));
   unsubs.push(uref().collection("photos").onSnapshot(snap=>{const m={};snap.forEach(d=>{const v=d.data();if(v&&v.data)m[d.id]=v.data});S.photoUrls=m;got("photos");
     if(S.shop.logoId&&!logoReady())loadLogo().then(liveRender);else liveRender()},syncErr));
+  // shared app settings (the shop's Gemini key), readable by signed-in accounts only; see firestore.rules
+  unsubs.push(fs.collection("config").doc("app").onSnapshot(d=>{S.appCfg=d.exists?d.data():{};liveRender()},e=>{S.appCfg={};console.warn("App settings not readable:",e&&e.code)}));
   unsubs.push(dref("settings","shop").onSnapshot(d=>{const prevLogo=S.shop.logoId;S.shop=d.exists?d.data():{};got("settings");
     if(S.shop.logoId!==prevLogo||(S.shop.logoId&&!logoReady()))loadLogo().then(liveRender);else liveRender()},syncErr));
   S.ready=true;render();
