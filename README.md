@@ -1,6 +1,6 @@
 # Order Book
 
-A free, offline web app for a tailor: clients and measurements, orders and stages, payments, invoices, fabric stock, earnings, WhatsApp messages, receipts and job cards, and scanning handwritten record pages with Google Gemini.
+A free, offline web app for a tailor: clients and measurements, orders and stages, payments, invoices, expenses and receipts, fabric stock, earnings and profit, WhatsApp messages, receipts and job cards, and scanning handwritten record pages with Google Gemini.
 
 ## How it works
 
@@ -18,6 +18,23 @@ A free, offline web app for a tailor: clients and measurements, orders and stage
 - Share as a PDF or image straight to WhatsApp, with a ready-written message. The PDF maker (jsPDF from cdnjs) downloads the first time it's used online and is then cached for offline use.
 - Payment details set in Settings are printed on every unpaid invoice.
 
+## Expenses and receipts
+
+- Money → Expenses & receipts, or Scan → Receipt: photograph a till slip and Gemini fills in the shop, date, amount, category, payment method and items. She checks it before saving; the photo is kept with the expense.
+- Fabric receipts can add the metres straight to fabric stock, with the cost per metre worked out.
+- Spending by category, money in, and profit for this month, last month, this year or all time.
+- **Export** gives a CSV of every payment in and expense out for the period, with totals, for Excel, Google Sheets or a bookkeeper.
+
+## Android app
+
+The same `index.html` is packaged as an Android app with [Capacitor](https://capacitorjs.com). GitHub Actions (`.github/workflows/android.yml`) builds it on every push that changes the app, signs it, and publishes it as the latest release:
+
+<https://github.com/NdonziBatsi/tailors-book/releases/latest/download/order-book.apk>
+
+Signing needs two repository secrets: `ANDROID_KEYSTORE_B64` (the keystore, base64) and `ANDROID_KEYSTORE_PASSWORD`. Without them the workflow makes a debug build, which can't be updated in place. Keep the keystore safe: every future update must be signed with the same key.
+
+The app keeps its own records, separate from the browser version. To move across, save a backup in one and restore it in the other.
+
 ## Files
 
 | File | Purpose |
@@ -25,6 +42,7 @@ A free, offline web app for a tailor: clients and measurements, orders and stage
 | `index.html` | The whole app |
 | `sw.js` | Offline cache. Bump `VERSION` after changing files |
 | `manifest.webmanifest`, `icon*` | Install name and icons |
+| `package.json`, `capacitor.config.json`, `assets/` | Android app packaging and icon sources |
 
 ## Hosting
 

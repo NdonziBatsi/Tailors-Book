@@ -1,5 +1,5 @@
 // Order Book offline cache. Bump VERSION when you change the app files.
-const VERSION = "order-book-v2";
+const VERSION = "order-book-v3";
 const CORE = ["./", "index.html", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", e => {

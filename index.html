@@ -164,8 +164,8 @@ const MEAS=[["neck","Neck"],["shoulder","Shoulder"],["bust","Bust / Chest"],["un
 const STATUSES=["Measured","Cutting","Sewing","Fitting","Ready","Collected"];
 const PHOTO_LABELS=["Fabric","Style reference","Fitting","Finished"];
 const LOW_STOCK=2, BACKUP_DAYS=7, DEFAULT_MODEL="gemini-flash-latest";
-const COLS={clients:"clients",orders:"orders",fabrics:"fabrics",invoices:"invoices"};
-const S={clients:{},orders:{},fabrics:{},invoices:{},ifilter:"unpaid",iq:"",shop:{},photoUrls:{},view:"orders",id:null,ctx:null,filter:"active",q:"",cq:"",fq:"",scan:{status:"idle"},confirmDel:false,status:null,msgTpl:null,msgText:"",doc:null,confirmPay:null,confirmPhoto:null,uploading:false,fabPhoto:undefined,ready:false,importMsg:null,aiTest:null};
+const COLS={clients:"clients",orders:"orders",fabrics:"fabrics",invoices:"invoices",expenses:"expenses"};
+const S={clients:{},orders:{},fabrics:{},invoices:{},expenses:{},eperiod:"month",ecat:"",scanMode:"page",draftExp:null,ifilter:"unpaid",iq:"",shop:{},photoUrls:{},view:"orders",id:null,ctx:null,filter:"active",q:"",cq:"",fq:"",scan:{status:"idle"},confirmDel:false,status:null,msgTpl:null,msgText:"",doc:null,confirmPay:null,confirmPhoto:null,uploading:false,fabPhoto:undefined,ready:false,importMsg:null,aiTest:null};
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const num=v=>{if(v==null||v==="")return null;const n=parseFloat(String(v).replace(/[^0-9.\-]/g,""));return isNaN(n)?null:n};
@@ -189,8 +189,8 @@ function showPhoto(id){$("#viewer-img").src=photoUrl(id);$("#viewer").hidden=fal
 
 /* ---------- On-device storage (IndexedDB) ---------- */
 const IDB={db:null,
-  open(){return new Promise((res,rej)=>{const r=indexedDB.open("orderbook",2);
-    r.onupgradeneeded=()=>{const d=r.result;["clients","orders","fabrics","invoices","settings","photos"].forEach(s=>{if(!d.objectStoreNames.contains(s))d.createObjectStore(s)})};
+  open(){return new Promise((res,rej)=>{const r=indexedDB.open("orderbook",3);
+    r.onupgradeneeded=()=>{const d=r.result;["clients","orders","fabrics","invoices","expenses","settings","photos"].forEach(s=>{if(!d.objectStoreNames.contains(s))d.createObjectStore(s)})};
     r.onsuccess=()=>{this.db=r.result;res()};r.onerror=()=>rej(r.error)})},
   run(store,mode,fn){return new Promise((res,rej)=>{const t=this.db.transaction(store,mode);const req=fn(t.objectStore(store));t.oncomplete=()=>res(req&&req.result);t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error)})},
   put(store,key,value){return this.run(store,"readwrite",s=>s.put(value,key))},
@@ -477,12 +477,12 @@ async function makeDoc(kind){
   S.doc={blob,url:URL.createObjectURL(blob),label:kind==="receipt"?"Receipt":"Job card",name:`${kind==="receipt"?"receipt":"job-card"}-${slug}-${today()}.png`};
   render();
 }
-function canShareFiles(type){type=type||"image/png";try{return !!(navigator.canShare&&navigator.canShare({files:[new File(["x"],type==="application/pdf"?"x.pdf":"x.png",{type})]}))}catch(e){return false}}
+function canShareFiles(type){if(isNative())return true;type=type||"image/png";try{return !!(navigator.canShare&&navigator.canShare({files:[new File(["x"],type==="application/pdf"?"x.pdf":"x.png",{type})]}))}catch(e){return false}}
 function downloadBlob(blob,name){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)}
-function saveDoc(){if(S.doc){downloadBlob(S.doc.blob,S.doc.name);toast("Saved to your downloads")}}
+function saveDoc(){if(!S.doc)return;if(isNative()){shareOrSave(S.doc.blob,S.doc.name,S.doc.type||"image/png",S.doc.label);return}downloadBlob(S.doc.blob,S.doc.name);toast("Saved to your downloads")}
 async function shareDoc(isInvoice){
   if(!S.doc)return;
-  try{await navigator.share({files:[new File([S.doc.blob],S.doc.name,{type:S.doc.type||"image/png"})],title:S.doc.label});if(isInvoice)markSent()}catch(e){if(e&&e.name!=="AbortError")toast("Couldn't open sharing. Save the file instead.")}
+  try{if(isNative())await nativeShare(S.doc.blob,S.doc.name,S.doc.label);else await navigator.share({files:[new File([S.doc.blob],S.doc.name,{type:S.doc.type||"image/png"})],title:S.doc.label});if(isInvoice)markSent()}catch(e){if(e&&e.name!=="AbortError"&&!/cancel/i.test(e.message||""))toast("Couldn't open sharing. Save the file instead.")}
 }
 
 /* ---------- Clients ---------- */
@@ -945,6 +945,172 @@ async function makeInvoiceDoc(kind){
   }catch(e){toast("The PDF maker needs internet the first time. Make an image instead, or try again online.")}
 }
 
+/* ---------- Expenses & receipts ---------- */
+const EXP_CATS=["Fabric","Thread, buttons & zips","Equipment & repairs","Rent","Electricity & water","Transport","Wages & helpers","Phone & data","Packaging","Other"];
+const PAY_METHODS=["Cash","EcoCash","Bank / card","InnBucks","Other"];
+let expFile=null,expFileUrl=null;
+function clearExpFile(){if(expFileUrl)URL.revokeObjectURL(expFileUrl);expFile=null;expFileUrl=null}
+const expRow=x=>`<button class="item fitem" onclick="go('expenseForm','${esc(x.id)}')">${x.photoId&&photoUrl(x.photoId)?`<img class="swatch" src="${photoUrl(x.photoId)}" alt="">`:`<span class="swatch"></span>`}
+  <div style="min-width:0"><div class="t">${esc(x.vendor||x.category||"Expense")}</div><div class="s">${esc(fmtDate(x.date))} · ${esc(x.category||"Other")}${x.method?" · "+esc(x.method):""}</div></div>
+  <div class="r">${money(num(x.amount))}</div></button>`;
+function periodRange(p){
+  const t=today(),y=+t.slice(0,4),m=+t.slice(5,7);const pad=n=>String(n).padStart(2,"0");
+  const monthStart=(yy,mm)=>`${yy}-${pad(mm)}-01`,monthEnd=(yy,mm)=>{const d=new Date(yy,mm,0);return `${yy}-${pad(mm)}-${pad(d.getDate())}`};
+  if(p==="month")return [monthStart(y,m),monthEnd(y,m),new Date(y,m-1,1).toLocaleDateString(undefined,{month:"long",year:"numeric"})];
+  if(p==="last"){const yy=m===1?y-1:y,mm=m===1?12:m-1;return [monthStart(yy,mm),monthEnd(yy,mm),new Date(yy,mm-1,1).toLocaleDateString(undefined,{month:"long",year:"numeric"})]}
+  if(p==="year")return [`${y}-01-01`,`${y}-12-31`,String(y)];
+  if(p==="lastyear")return [`${y-1}-01-01`,`${y-1}-12-31`,String(y-1)];
+  return ["0000-01-01","9999-12-31","All time"];
+}
+const inRange=(d,[a,b])=>(d||"")>=a&&(d||"")<=b;
+function moneyTabs(){return `<div class="chips"><button class="chip" aria-pressed="${S.view==="money"}" onclick="go('money')">Summary</button><button class="chip" aria-pressed="${S.view==="expenses"}" onclick="go('expenses')">Expenses & receipts</button></div>`}
+function renderExpenses(){
+  const p=S.eperiod||"month",rg=periodRange(p);
+  const all=Object.values(S.expenses);
+  const list=all.filter(x=>inRange(x.date,rg)).filter(x=>!S.ecat||x.category===S.ecat).sort((a,b)=>(b.date||"").localeCompare(a.date||""));
+  const total=list.reduce((s,x)=>s+(num(x.amount)||0),0);
+  const income=incomeEvents().filter(e=>inRange(e.date,rg)).reduce((s,e)=>s+e.amt,0);
+  const byCat={};all.filter(x=>inRange(x.date,rg)).forEach(x=>{byCat[x.category||"Other"]=(byCat[x.category||"Other"]||0)+(num(x.amount)||0)});
+  const cats=Object.entries(byCat).sort((a,b)=>b[1]-a[1]);const cmax=Math.max(1,...cats.map(c=>c[1]));
+  const noReceipt=list.filter(x=>!x.photoId).length;
+  return `${moneyTabs()}
+  <div class="row spread"><h2>Expenses</h2><div class="row"><button class="btn" onclick="S.draftExp=null;clearExpFile();go('expenseForm',null)">Add by hand</button><button class="btn primary" onclick="S.scanMode='receipt';go('scan')">Scan receipt</button></div></div>
+  <label class="f" style="max-width:14rem">Period<select id="e-period" onchange="S.eperiod=this.value;render()">
+    ${[["month","This month"],["last","Last month"],["year","This year"],["lastyear","Last year"],["all","All time"]].map(([k,l])=>`<option value="${k}" ${p===k?"selected":""}>${l}</option>`).join("")}</select></label>
+  <div class="stats">
+    <div class="stat"><b>${money(income)}</b><span>money in</span></div>
+    <div class="stat"><b>${money(all.filter(x=>inRange(x.date,rg)).reduce((s,x)=>s+(num(x.amount)||0),0))}</b><span>spent</span></div>
+    <div class="stat"><b style="color:${income-total<0?"var(--bad)":"var(--ok)"}">${money(r2(income-all.filter(x=>inRange(x.date,rg)).reduce((s,x)=>s+(num(x.amount)||0),0)))}</b><span>profit</span></div>
+  </div>
+  ${cats.length?`<div class="panel"><h3>Spending by category · ${esc(rg[2])}</h3>
+    ${cats.map(([c,v])=>`<button class="hbar" style="background:none;border:0;padding:0;cursor:pointer;color:inherit;font:inherit;text-align:left" onclick="S.ecat=S.ecat==='${esc(c)}'?'':'${esc(c)}';render()"><span style="${S.ecat===c?"font-weight:700":""}">${esc(c)}</span><div class="track"><i style="width:${Math.round(v/cmax*100)}%"></i></div><b style="width:auto">${money(Math.round(v))}</b></button>`).join("")}
+    ${S.ecat?`<button class="btn small" style="align-self:flex-start" onclick="S.ecat='';render()">Show all categories</button>`:`<span class="muted" style="font-size:.8rem">Tap a category to see only those.</span>`}</div>`:""}
+  ${list.length?`<div class="list">${list.map(expRow).join("")}</div>`:
+    `<div class="list"><div class="empty"><b>${all.length?"No expenses in this period":"No expenses yet"}</b>${all.length?"Choose another period.":"Scan a receipt when you buy fabric, thread or anything for the shop. Gemini reads it and fills in the details."}</div></div>`}
+  ${noReceipt?`<span class="muted" style="font-size:.85rem">${noReceipt} expense${noReceipt>1?"s have":" has"} no receipt photo.</span>`:""}
+  <div class="panel">
+    <h3>For your bookkeeper</h3>
+    <p class="muted" style="font-size:.9rem">A spreadsheet (CSV) of all money in and money out for ${esc(rg[2].toLowerCase()==="all time"?"all time":rg[2])}, ready for Excel, Google Sheets or your accountant.</p>
+    <div class="row"><button class="btn primary" onclick="exportBooks()">Export ${esc(rg[2])}</button></div>
+  </div>`;
+}
+function renderExpenseForm(){
+  const x=S.id?S.expenses[S.id]:(S.draftExp||{date:today(),method:"Cash"});
+  if(S.id&&!x)return `<button class="back" onclick="go('expenses')">← Expenses</button><div class="empty">This expense was removed.</div>`;
+  const photo=expFileUrl||(x.photoId&&photoUrl(x.photoId));
+  const isFab=(x.category||"")==="Fabric";
+  return `<button class="back" onclick="S.draftExp=null;clearExpFile();go('expenses')">← Expenses</button>
+  <h2>${S.id?"Edit expense":S.draftExp?"Check the receipt":"New expense"}</h2>
+  ${S.draftExp?`<p class="muted">Gemini read this receipt. Check the amount and details, then save.</p>`:""}
+  ${x.unclear?`<div class="note">Couldn't read clearly: ${esc(x.unclear)}</div>`:""}
+  ${x.currency&&S.draftExp&&x.currency.replace(/[^A-Za-z$R]/g,"")&&!String(cur()).includes(x.currency)&&!x.currency.includes(cur())?`<div class="note info">This receipt is in ${esc(x.currency)}. The amount is saved as written on the receipt.</div>`:""}
+  <div class="panel">
+    <div class="grid2"><label class="f">Shop or supplier<input id="x-vendor" value="${esc(x.vendor)}" placeholder="e.g. Mbare fabric shop"></label><label class="f">Date<input id="x-date" type="date" value="${esc(x.date||today())}"></label></div>
+    <div class="grid2"><label class="f">Amount (${esc(cur())})<input id="x-amount" inputmode="decimal" value="${esc(x.amount??"")}"></label>
+      <label class="f">Paid with<select id="x-method">${PAY_METHODS.map(m=>`<option ${m===x.method?"selected":""}>${m}</option>`).join("")}</select></label></div>
+    <label class="f">Category<select id="x-cat" onchange="document.getElementById('x-fabwrap').hidden=this.value!=='Fabric'">${EXP_CATS.map(c=>`<option ${c===(x.category||"Other")?"selected":""}>${esc(c)}</option>`).join("")}</select></label>
+    <label class="f">What was bought<textarea id="x-items" placeholder="e.g. 4m Ankara print, 2 zips, black thread">${esc(x.items)}</textarea></label>
+    <label class="f">Receipt number<input id="x-ref" value="${esc(x.ref)}"></label>
+    ${!S.id?`<div id="x-fabwrap" ${isFab?"":"hidden"} style="display:flex;flex-direction:column;gap:10px">
+      <label class="row" style="font-weight:600"><input type="checkbox" id="x-addfab" ${isFab?"checked":""} style="width:auto"> Add this fabric to my stock</label>
+      <div class="grid2"><label class="f">Fabric name<input id="x-fabname" value="${esc(x.fabricName||"")}" placeholder="e.g. Ankara, blue print"></label><label class="f">Metres bought<input id="x-fabm" inputmode="decimal" value="${esc(x.fabricMetres??"")}"></label></div>
+    </div>`:`<div id="x-fabwrap" hidden></div>`}
+    <div class="row">${photo?`<img class="swatch" style="width:72px;height:72px;cursor:zoom-in" src="${photo}" alt="Receipt" onclick="${x.photoId&&!expFileUrl?`showPhoto('${esc(x.photoId)}')`:`$('#viewer-img').src='${photo}';$('#viewer').hidden=false`}">`:""}
+      <label class="btn" for="x-photo">${photo?"Change receipt photo":"Add receipt photo"}</label><input id="x-photo" type="file" accept="image/*" capture="environment" hidden onchange="pickExpPhoto(this)"></div>
+  </div>
+  ${S.status?`<div class="note">${esc(S.status)}</div>`:""}
+  <div class="row spread"><button class="btn primary" onclick="saveExpense()">Save expense</button>
+  ${S.id?`<button class="btn danger" onclick="deleteExpense()">${S.confirmDel?"Tap again to delete":"Delete"}</button>`:""}</div>`;
+}
+function expFormValues(){return {vendor:val("x-vendor"),date:val("x-date"),amount:val("x-amount"),method:val("x-method"),category:val("x-cat"),items:val("x-items"),ref:val("x-ref"),fabricName:val("x-fabname"),fabricMetres:val("x-fabm")}}
+function pickExpPhoto(input){
+  const f=input.files&&input.files[0];if(!f)return;
+  const keep=expFormValues();clearExpFile();expFile=f;expFileUrl=URL.createObjectURL(f);
+  if(!S.id)S.draftExp={...(S.draftExp||{}),...keep};
+  render();if(S.id)Object.entries({"x-vendor":"vendor","x-date":"date","x-amount":"amount","x-method":"method","x-cat":"category","x-items":"items","x-ref":"ref"}).forEach(([id,k])=>{const el=document.getElementById(id);if(el)el.value=keep[k]});
+}
+async function saveExpense(){
+  const v=expFormValues(),amount=num(v.amount);
+  if(!amount){S.status="Enter the amount paid.";return render()}
+  const prev=S.id?S.expenses[S.id]:{};
+  try{
+    let photoId=prev.photoId||null;
+    if(expFile){const nid=await savePhoto(expFile);if(photoId)await deletePhoto(photoId);photoId=nid}
+    const data={vendor:v.vendor,date:v.date||today(),amount,method:v.method,category:v.category,items:v.items,ref:v.ref,photoId,createdAt:prev.createdAt||now(),updatedAt:now()};
+    await put("expenses",S.id,data);
+    const addFab=document.getElementById("x-addfab");
+    if(!S.id&&v.category==="Fabric"&&addFab&&addFab.checked&&num(v.fabricMetres)){
+      const m=num(v.fabricMetres),name=v.fabricName||v.items.split("\n")[0]||"Fabric";
+      const same=Object.values(S.fabrics).find(f=>(f.name||"").trim().toLowerCase()===name.trim().toLowerCase());
+      if(same)await upd8("fabrics",same.id,{metres:r2((num(same.metres)||0)+m),costPerMetre:r2(amount/m),supplier:v.vendor||same.supplier,updatedAt:now()});
+      else await put("fabrics",null,{name,colour:"",metres:m,costPerMetre:r2(amount/m),supplier:v.vendor,notes:"",photoId:null,createdAt:now(),updatedAt:now()});
+      toast(`Expense saved and ${m}m added to fabric stock`);
+    }else toast("Expense saved");
+    S.draftExp=null;clearExpFile();go("expenses");
+  }catch(e){S.status=errMsg(e);render()}
+}
+async function deleteExpense(){
+  if(!S.confirmDel){S.confirmDel=true;return render()}
+  try{const x=S.expenses[S.id];if(x.photoId)await deletePhoto(x.photoId);await del("expenses",S.id);toast("Expense deleted");go("expenses")}catch(e){S.status=errMsg(e);render()}
+}
+const RECEIPT_PROMPT=()=>`This photo is a shop receipt, till slip or handwritten invoice for something a small tailoring business bought. Read it carefully.
+Reply with only JSON in this shape:
+{"vendor":"","date":"YYYY-MM-DD or empty","total":0,"currency":"as printed, e.g. USD, ZiG, ZAR, or empty","category":"","items":"one line per item, e.g. 4m Ankara print – 20.00","paymentMethod":"","ref":"receipt or invoice number","fabricName":"","fabricMetres":null,"unclear":"anything you could not read confidently"}
+Rules: total is the final amount paid, as a plain number without currency signs. category must be exactly one of: ${EXP_CATS.join("; ")}. paymentMethod must be one of: ${PAY_METHODS.join(", ")}, or empty. If the receipt is mainly for fabric, fill fabricName and fabricMetres (total metres or yards converted to metres). Today is ${today()}. Do not invent values: leave a field empty if it is not on the receipt.`;
+async function readReceipt(){
+  if(!scanFile)return;
+  S.scan={status:"reading"};render();
+  try{
+    const small=await shrinkImage(scanFile,2000,0.85);
+    const b64=(await blobToDataUrl(small)).split(",")[1];
+    const r=await gemini([{text:RECEIPT_PROMPT()},{inline_data:{mime_type:"image/jpeg",data:b64}}]);
+    if(!r||typeof r!=="object"||(!num(r.total)&&!r.vendor)){S.scan={status:"idle",msg:"That doesn't look like a receipt Gemini can read. Try a flatter, sharper photo."};return render()}
+    clearExpFile();expFile=scanFile;expFileUrl=URL.createObjectURL(scanFile);
+    S.draftExp={vendor:r.vendor||"",date:/^\d{4}-\d{2}-\d{2}$/.test(r.date||"")?r.date:today(),amount:num(r.total),currency:r.currency||"",category:EXP_CATS.includes(r.category)?r.category:"Other",
+      method:PAY_METHODS.includes(r.paymentMethod)?r.paymentMethod:"Cash",items:Array.isArray(r.items)?r.items.map(i=>typeof i==="string"?i:[i.desc,i.amount].filter(Boolean).join(" – ")).join("\n"):(r.items||""),
+      ref:r.ref||"",fabricName:r.fabricName||"",fabricMetres:num(r.fabricMetres),unclear:r.unclear||""};
+    S.scan={status:"idle"};scanFile=null;if(scanUrl)URL.revokeObjectURL(scanUrl);scanUrl=null;
+    go("expenseForm",null);
+  }catch(e){S.scan={status:"idle",msg:aiErr(e)};render()}
+}
+function csvCell(v){v=v==null?"":String(v);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v}
+async function exportBooks(){
+  const p=S.eperiod||"month",rg=periodRange(p),rows=[];
+  Object.values(S.orders).forEach(o=>{
+    const who=clientName(o),ref=(orderInvoice(o)||{}).number||"";
+    if(num(o.deposit))rows.push([o.depositDate||(o.createdAt||"").slice(0,10),"Money in","Sales",`Deposit – ${o.garment||"order"}`,who,"",ref,num(o.deposit)]);
+    (o.payments||[]).forEach(x=>rows.push([x.date,"Money in","Sales",`Payment – ${o.garment||"order"}`,who,x.note||"",ref,num(x.amount)]));
+  });
+  Object.values(S.invoices).forEach(i=>{if(!linkedOrder(i))(i.payments||[]).forEach(x=>rows.push([x.date,"Money in","Sales",`Payment – invoice ${i.number}`,invClient(i).name,x.note||"",i.number,num(x.amount)]))});
+  Object.values(S.expenses).forEach(x=>rows.push([x.date,"Money out",x.category,x.items?x.items.split("\n").join("; "):x.category,x.vendor||"",x.method||"",x.ref||"",-(num(x.amount)||0)]));
+  const sel=rows.filter(r=>inRange(r[0],rg)).sort((a,b)=>(a[0]||"").localeCompare(b[0]||""));
+  if(!sel.length){toast("Nothing to export for "+rg[2]);return}
+  const tin=sel.filter(r=>r[7]>0).reduce((s,r)=>s+r[7],0),tout=sel.filter(r=>r[7]<0).reduce((s,r)=>s-r[7],0);
+  const lines=[["Date","Type","Category","Description","Client or supplier","Paid with","Reference",`Amount (${cur()})`].map(csvCell).join(",")]
+    .concat(sel.map(r=>r.map((v,i)=>csvCell(i===7?r2(v).toFixed(2):v)).join(",")))
+    .concat(["",["","","","Total money in","","","",r2(tin).toFixed(2)].map(csvCell).join(","),["","","","Total money out","","","",r2(-tout).toFixed(2)].map(csvCell).join(","),["","","","Profit","","","",r2(tin-tout).toFixed(2)].map(csvCell).join(",")]);
+  const blob=new Blob(["\ufeff"+lines.join("\r\n")],{type:"text/csv"});
+  const name=`books-${(S.shop.name||"order-book").toLowerCase().replace(/[^a-z0-9]+/g,"-")}-${rg[2].toLowerCase().replace(/[^a-z0-9]+/g,"-")}.csv`;
+  await shareOrSave(blob,name,"text/csv","Books for "+rg[2]);
+}
+
+/* ---------- Saving and sharing files (browser or Android app) ---------- */
+const isNative=()=>!!(window.Capacitor&&window.Capacitor.isNativePlatform&&window.Capacitor.isNativePlatform());
+const plug=n=>{const C=window.Capacitor;if(!C)return null;return (C.Plugins&&C.Plugins[n])||(C.registerPlugin?C.registerPlugin(n):null)};
+async function nativeShare(blob,name,title){
+  const data=(await blobToDataUrl(blob)).split(",")[1];
+  const w=await plug("Filesystem").writeFile({path:name,data,directory:"CACHE"});
+  await plug("Share").share({title,files:[w.uri],dialogTitle:title});
+}
+async function shareOrSave(blob,name,type,title){
+  try{
+    if(isNative()){await nativeShare(blob,name,title);return true}
+    const file=new File([blob],name,{type});
+    if(navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file],title});return true}
+  }catch(e){if(e&&(e.name==="AbortError"||/cancel/i.test(e.message||"")))return false}
+  downloadBlob(blob,name);toast("Saved to your downloads");return true;
+}
+
 /* ---------- Money ---------- */
 function incomeEvents(){
   const ev=[];
@@ -968,10 +1134,15 @@ function renderMoney(){
   const counts={};Object.values(S.orders).forEach(o=>{const k=(o.garment||"Other").trim().toLowerCase();if(!counts[k])counts[k]={n:0,label:(o.garment||"Other").trim()};counts[k].n++});
   const top=Object.values(counts).sort((a,b)=>b.n-a.n).slice(0,6);const tmax=Math.max(1,...top.map(x=>x.n));
   const owers=Object.values(S.orders).filter(o=>(balance(o)||0)>0).sort((a,b)=>balance(b)-balance(a)).slice(0,5);
-  return `<div class="stats">
+  const spentMonth=Object.values(S.expenses).filter(x=>(x.date||"").startsWith(ym)).reduce((s,x)=>s+(num(x.amount)||0),0);
+  return `${moneyTabs()}<div class="stats">
     <div class="stat"><b>${money(thisMonth)}</b><span>received this month</span></div>
-    <div class="stat"><b>${money(owed)}</b><span>still owed</span></div>
-    <div class="stat"><b>${doneMonth}</b><span>collected this month</span></div>
+    <div class="stat"><b>${money(spentMonth)}</b><span>spent this month</span></div>
+    <div class="stat"><b style="color:${thisMonth-spentMonth<0?"var(--bad)":"var(--ok)"}">${money(r2(thisMonth-spentMonth))}</b><span>profit this month</span></div>
+  </div>
+  <div class="stats" style="grid-template-columns:repeat(2,1fr)">
+    <div class="stat"><b>${money(owed)}</b><span>still owed to you</span></div>
+    <div class="stat"><b>${doneMonth}</b><span>garments collected this month</span></div>
   </div>
   ${overdue.length?`<div class="note">${overdue.length} invoice${overdue.length>1?"s are":" is"} overdue, ${money(overdue.reduce((s,i)=>s+Math.max(0,invBalance(i)),0))} in total. <a href="#" onclick="S.ifilter='overdue';go('invoices');return false">See overdue invoices</a></div>`:""}
   <div class="panel">
@@ -1032,9 +1203,10 @@ function renderSettings(){
     <label class="f">Model<input id="ai-model" value="${esc(S.shop.geminiModel||DEFAULT_MODEL)}"></label>
     <div class="row"><button class="btn primary" onclick="saveAi()">Save and test</button>${S.shop.geminiKey?`<button class="btn danger" onclick="clearAi()">Remove key</button>`:""}</div>
     ${S.aiTest?`<div class="note ${S.aiTest.ok?"info":""}">${esc(S.aiTest.msg)}</div>`:""}
-    <span class="muted" style="font-size:.8rem">The key stays on this phone. On Google's free tier, Google may use what you send to improve its services, so only scan your measurement pages.</span>
+    <span class="muted" style="font-size:.8rem">The key stays on this phone. On Google's free tier, Google may use what you send to improve its services, so only scan measurement pages and shop receipts.</span>
   </div>
 
+  ${isNative()?`<div class="panel"><h3>App updates</h3><p class="muted" style="font-size:.9rem">When there's a new version, download it here and open it. It installs over this one and keeps all your records.</p><a class="btn primary" style="align-self:flex-start" href="https://github.com/NdonziBatsi/tailors-book/releases/latest/download/order-book.apk">Download the latest version</a><span class="muted" style="font-size:.8rem">Save a backup first, just in case.</span></div>`:""}
   ${installEvt?`<div class="panel"><h3>Install</h3><p class="muted" style="font-size:.9rem">Add Order Book to your home screen so it opens like an app, even without internet.</p><button class="btn primary" style="align-self:flex-start" onclick="installApp()">Install app</button></div>`:""}`;
 }
 async function saveShop(){
@@ -1063,13 +1235,13 @@ async function exportBackup(){
   try{
     const photos={};for(const [k,b] of await IDB.entries("photos"))photos[k]=await blobToDataUrl(b);
     const shop={...S.shop};delete shop.geminiKey;
-    const data={app:"order-book",version:1,exportedAt:now(),clients:S.clients,orders:S.orders,fabrics:S.fabrics,invoices:S.invoices,shop,photos};
+    const data={app:"order-book",version:1,exportedAt:now(),clients:S.clients,orders:S.orders,fabrics:S.fabrics,invoices:S.invoices,expenses:S.expenses,shop,photos};
     const name=`order-book-backup-${today()}.json`;
     const blob=new Blob([JSON.stringify(data)],{type:"application/json"});
     const file=new File([blob],name,{type:"application/json"});
     let shared=false;
-    try{if(navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file],title:"Order Book backup"});shared=true}}
-    catch(e){if(e&&e.name==="AbortError")return}
+    try{if(isNative()){await nativeShare(blob,name,"Order Book backup");shared=true}else if(navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file],title:"Order Book backup"});shared=true}}
+    catch(e){if(e&&(e.name==="AbortError"||/cancel/i.test(e.message||"")))return}
     if(!shared)downloadBlob(blob,name);
     await saveShopData({lastBackup:now()});
     toast(shared?"Backup shared":"Backup saved to your downloads");render();
@@ -1137,19 +1309,20 @@ let scanFile=null,scanUrl=null;
 function renderScan(){
   const sc=S.scan;
   if(sc.status==="review")return renderReview();
-  const noKey=!S.shop.geminiKey;
-  return `<h2>Scan a page</h2>
-  <p class="muted">Take a photo of a page from your measurement book. Gemini reads the handwriting, then you check every value before anything is saved.</p>
+  const noKey=!S.shop.geminiKey,rc=S.scanMode==="receipt";
+  return `<h2>Scan</h2>
+  <div class="chips"><button class="chip" aria-pressed="${!rc}" onclick="S.scanMode='page';render()">Measurement page</button><button class="chip" aria-pressed="${rc}" onclick="S.scanMode='receipt';render()">Receipt</button></div>
+  <p class="muted">${rc?"Take a photo of a receipt or till slip for something you bought for the shop. Gemini reads the shop, date, amount and items, then you check it before saving it as an expense.":"Take a photo of a page from your measurement book. Gemini reads the handwriting, then you check every value before anything is saved."}</p>
   ${noKey?`<div class="note">Scanning needs a free Gemini key. <a href="#" onclick="go('settings');return false">Set it up in Settings</a>; it takes about two minutes.</div>`:""}
   <div class="drop">
-    ${scanUrl?`<img src="${scanUrl}" alt="Page to read">`:""}
+    ${scanUrl?`<img src="${scanUrl}" alt="${rc?"Receipt":"Page"} to read">`:""}
     <label class="btn ${scanUrl?"":"primary"}" for="scan-file">${scanUrl?"Use a different photo":"Take or choose a photo"}</label>
     <input id="scan-file" type="file" accept="image/*" capture="environment" hidden onchange="pickScan(this)">
-    ${scanUrl?`<button class="btn primary" onclick="readScan()" ${sc.status==="reading"||noKey?"disabled":""}>${sc.status==="reading"?"Reading the handwriting…":"Read this page"}</button>`:""}
+    ${scanUrl?`<button class="btn primary" onclick="${rc?"readReceipt()":"readScan()"}" ${sc.status==="reading"||noKey?"disabled":""}>${sc.status==="reading"?(rc?"Reading the receipt…":"Reading the handwriting…"):(rc?"Read this receipt":"Read this page")}</button>`:""}
     ${sc.status==="reading"?`<span class="muted" style="font-size:.85rem">This usually takes 10–40 seconds.</span>`:""}
   </div>
   ${sc.msg?`<div class="note">${esc(sc.msg)}</div>`:""}
-  <p class="muted" style="font-size:.85rem">Tips: flat page, good light, one page per photo. Write units (cm or in) on the page if you can.</p>`;
+  <p class="muted" style="font-size:.85rem">${rc?"Tips: flatten the slip, fill the photo with it, and avoid shadows. Faded till slips read best soon after you get them.":"Tips: flat page, good light, one page per photo. Write units (cm or in) on the page if you can."}</p>`;
 }
 function pickScan(input){const f=input.files&&input.files[0];if(!f)return;scanFile=f;if(scanUrl)URL.revokeObjectURL(scanUrl);scanUrl=URL.createObjectURL(f);S.scan={status:"idle"};render()}
 const SCAN_PROMPT=()=>`This photo is a page from a tailor's handwritten record book. It may hold one or several clients, each with body measurements and possibly orders (garment, fabric, dates, prices, deposits). Read it carefully.
@@ -1228,11 +1401,11 @@ function errMsg(e){
 }
 function copy(t,msg){try{navigator.clipboard.writeText(t).then(()=>toast(msg||"Copied"),()=>toast("Select the text to copy it"))}catch(e){toast("Select the text to copy it")}}
 
-const TAB_OF={orders:"orders",order:"orders",orderForm:"orders",clients:"clients",client:"clients",clientForm:"clients",fabric:"fabric",fabricForm:"fabric",invoices:"invoices",invoice:"invoices",invoiceForm:"invoices",money:"money",scan:"scan",settings:"settings"};
+const TAB_OF={orders:"orders",order:"orders",orderForm:"orders",clients:"clients",client:"clients",clientForm:"clients",fabric:"fabric",fabricForm:"fabric",invoices:"invoices",invoice:"invoices",invoiceForm:"invoices",money:"money",expenses:"money",expenseForm:"money",scan:"scan",settings:"settings"};
 function render(){
   if(!S.ready)return;
   ["orders","clients","invoices","fabric","money","scan","settings"].forEach(t=>$("#tab-"+t).setAttribute("aria-current",TAB_OF[S.view]===t));
-  const v={orders:renderOrders,order:renderOrder,clients:renderClients,client:renderClient,clientForm:renderClientForm,orderForm:renderOrderForm,fabric:renderFabric,fabricForm:renderFabricForm,invoices:renderInvoices,invoice:renderInvoice,invoiceForm:renderInvoiceForm,money:renderMoney,scan:renderScan,settings:renderSettings}[S.view];
+  const v={orders:renderOrders,order:renderOrder,clients:renderClients,client:renderClient,clientForm:renderClientForm,orderForm:renderOrderForm,fabric:renderFabric,fabricForm:renderFabricForm,invoices:renderInvoices,invoice:renderInvoice,invoiceForm:renderInvoiceForm,money:renderMoney,expenses:renderExpenses,expenseForm:renderExpenseForm,scan:renderScan,settings:renderSettings}[S.view];
   $("#main").innerHTML=v();
   $("#shopname").textContent=S.shop.name||"Order Book";
   if(S.view==="settings")showUsage();
@@ -1252,7 +1425,13 @@ function renderKeep(id){const el=document.getElementById(id);const p=el.selectio
   }catch(e){
     $("#main").innerHTML=`<div class="note">This browser can't store records. Open the app in Chrome, and make sure you're not in an incognito tab.</div>`;
   }
-  if("serviceWorker" in navigator&&location.protocol==="https:"){try{navigator.serviceWorker.register("sw.js")}catch(e){}}
+  // In the Android app, open WhatsApp, web and phone links outside the app
+  if(isNative())document.addEventListener("click",e=>{
+    const a=e.target.closest&&e.target.closest("a[href]");if(!a)return;
+    const href=a.getAttribute("href");if(!/^(https?:|tel:|mailto:)/i.test(href))return;
+    e.preventDefault();const L=plug("AppLauncher");(L?L.openUrl({url:href}):Promise.reject()).catch(()=>{location.href=href});
+  },true);
+  if(!isNative()&&"serviceWorker" in navigator&&location.protocol==="https:"){try{navigator.serviceWorker.register("sw.js")}catch(e){}}
 })();
 </script>
 </body>
