@@ -45,6 +45,7 @@ nav.tabs{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none}
 .kv{display:flex;flex-direction:column;gap:6px}
 .kvrow{display:flex;justify-content:space-between;gap:12px;font-size:.92rem}
 .kvrow b{font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+.brandprev{border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#FFFFFF;max-width:360px}
 .kvrow.big{border-top:1px solid var(--line);padding-top:8px;font-weight:700;font-size:1rem}
 nav.tabs button{flex:1;background:none;border:0;border-bottom:3px solid transparent;padding:10px 2px;font:600 .88rem var(--body);color:var(--muted);cursor:pointer;white-space:nowrap}
 nav.tabs button[aria-current="true"]{color:var(--ink);border-bottom-color:var(--tape)}
@@ -409,25 +410,74 @@ async function removePhoto(i){
 function wrapText(ctx,text,maxW){
   const out=[];String(text||"").split("\n").forEach(par=>{let line="";par.split(" ").forEach(w=>{const t=line?line+" "+w:w;if(ctx.measureText(t).width>maxW&&line){out.push(line);line=w}else line=t});out.push(line)});return out;
 }
+/* optional branding for invoices, receipts and job cards */
+let brandLogoImg=null;
+const logoReady=()=>!!(S.shop.logoId&&brandLogoImg&&brandLogoImg.complete&&brandLogoImg.naturalWidth);
+function loadLogo(){
+  brandLogoImg=null;const u=S.shop.logoId&&photoUrl(S.shop.logoId);if(!u)return Promise.resolve();
+  const img=new Image();brandLogoImg=img;img.src=u;return img.decode().catch(()=>{});
+}
+function hexRgb(h){const m=/^#?([0-9a-f]{6})$/i.exec(h||"");if(!m)return null;const n=parseInt(m[1],16);return [n>>16&255,n>>8&255,n&255]}
+const lum=([r,g,b])=>{const f=c=>{c/=255;return c<=.03928?c/12.92:Math.pow((c+.055)/1.055,2.4)};return .2126*f(r)+.7152*f(g)+.0722*f(b)};
+function brand(){
+  const rgb=S.shop.brandOn&&hexRgb(S.shop.brandColor);
+  if(!rgb)return {band:"#F2C230",label:"#2F4A7A",ticks:true};
+  // labels must stay readable on white: darken light colours until they reach 4.5:1 contrast
+  let c=rgb.slice();for(let i=0;i<20&&1.05/(lum(c)+.05)<4.5;i++)c=c.map(v=>Math.round(v*.88));
+  const hex=a=>"#"+a.map(v=>v.toString(16).padStart(2,"0")).join("");
+  return {band:hex(rgb),label:hex(c),ticks:false};
+}
+async function savePng(file,maxSide){
+  const img=await new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=()=>rej(new Error("bad image"));i.src=URL.createObjectURL(file)});
+  const k=Math.min(1,maxSide/Math.max(img.naturalWidth,img.naturalHeight));
+  const cv=document.createElement("canvas");cv.width=Math.round(img.naturalWidth*k);cv.height=Math.round(img.naturalHeight*k);
+  cv.getContext("2d").drawImage(img,0,0,cv.width,cv.height);URL.revokeObjectURL(img.src);
+  const blob=await new Promise(r=>cv.toBlob(r,"image/png"));const id="logo"+newId();
+  await IDB.put("photos",id,blob);S.photoUrls[id]=URL.createObjectURL(blob);return id;
+}
+async function pickLogo(input){
+  const f=input.files&&input.files[0];if(!f)return;
+  try{const id=await savePng(f,600);if(S.shop.logoId)await deletePhoto(S.shop.logoId);await saveShopData({logoId:id});await loadLogo();toast("Logo added");render()}
+  catch(e){toast("That image couldn't be used as a logo. Try a PNG or JPEG.")}
+}
+async function removeLogo(){if(S.shop.logoId)await deletePhoto(S.shop.logoId);await saveShopData({logoId:null});brandLogoImg=null;toast("Logo removed");render()}
+async function saveBrand(){
+  const on=document.getElementById("br-on").checked,col=val("br-col");
+  await saveShopData({brandOn:on,brandColor:col});toast(on?"Brand colour saved":"Using the standard colours");render();
+}
+function brandPreview(){
+  const B=brand();
+  return `<div class="brandprev" aria-hidden="true"><div style="height:10px;background:${B.band}${B.ticks?";background-image:repeating-linear-gradient(90deg,#2A2410 0 1px,transparent 1px 10px)":""}"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px"><b style="font-family:var(--display);color:#1B2233;font-size:1.05rem">${esc(S.shop.name||"Your shop")}</b>${logoReady()?`<img src="${photoUrl(S.shop.logoId)}" alt="" style="max-height:36px;max-width:110px">`:""}</div>
+    <div style="padding:0 12px 10px;font:700 .7rem var(--body);letter-spacing:.08em;color:${B.label}">INVOICE INV-0001</div></div>`;
+}
 function drawCard(rows){
   const W=800,P=56,cv=document.createElement("canvas"),ctx=cv.getContext("2d");
   const F={title:'800 40px "Bricolage Grotesque", sans-serif',big:'700 28px "Bricolage Grotesque", sans-serif',label:'700 15px Figtree, sans-serif',body:'500 20px Figtree, sans-serif',mono:'500 20px "IBM Plex Mono", monospace',monoB:'700 24px "IBM Plex Mono", monospace',small:'500 16px Figtree, sans-serif'};
+  const B=brand(),logo=logoReady()?brandLogoImg:null;
+  const lh=logo?Math.min(84,logo.naturalHeight):0,lw=logo?Math.min(220,logo.naturalWidth*lh/logo.naturalHeight):0;
   const run=draw=>{
     let y=24+48;
-    if(draw){ctx.fillStyle="#FFFFFF";ctx.fillRect(0,0,W,cv.height/2);ctx.fillStyle="#F2C230";ctx.fillRect(0,0,W,24);ctx.fillStyle="#2A2410";for(let x=0;x<=W;x+=10)ctx.fillRect(x,0,1.2,x%50===0?17:9)}
+    if(draw){ctx.fillStyle="#FFFFFF";ctx.fillRect(0,0,W,cv.height/2);ctx.fillStyle=B.band;ctx.fillRect(0,0,W,24);
+      if(B.ticks){ctx.fillStyle="#2A2410";for(let x=0;x<=W;x+=10)ctx.fillRect(x,0,1.2,x%50===0?17:9)}}
     const text=(t,font,color,x,yy,align)=>{if(!draw)return;ctx.font=font;ctx.fillStyle=color;ctx.textAlign=align||"left";ctx.fillText(t,x,yy)};
     for(const r of rows){
-      if(r.t==="title"){ctx.font=F.title;wrapText(ctx,r.text,W-2*P).forEach(l=>{y+=40;text(l,F.title,"#1B2233",P,y)});y+=8}
+      if(r.t==="title"){
+        const top=y;ctx.font=F.title;
+        if(logo&&draw)ctx.drawImage(logo,W-P-lw,top-4,lw,lh);
+        wrapText(ctx,r.text,W-2*P-(logo?lw+24:0)).forEach(l=>{y+=40;text(l,F.title,"#1B2233",P,y)});y+=8;
+        if(logo)y=Math.max(y,top+lh-28);
+      }
       else if(r.t==="sub"){ctx.font=F.body;y+=28;text(r.text,F.body,"#5E6677",P,y);if(r.right)text(r.right,F.body,"#5E6677",W-P,y,"right")}
       else if(r.t==="big"){ctx.font=F.big;wrapText(ctx,r.text,W-2*P).forEach(l=>{y+=34;text(l,F.big,"#1B2233",P,y)})}
-      else if(r.t==="label"){y+=34;text(r.text.toUpperCase(),F.label,"#2F4A7A",P,y);y+=4}
+      else if(r.t==="label"){y+=34;text(r.text.toUpperCase(),F.label,B.label,P,y);y+=4}
       else if(r.t==="rule"){y+=18;if(draw){ctx.fillStyle="#DCDFE7";ctx.fillRect(P,y,W-2*P,2)}y+=4}
       else if(r.t==="kv"){y+=32;text(r.k,r.bold?'700 22px Figtree, sans-serif':F.body,r.bold?"#1B2233":"#5E6677",P,y);text(r.v,r.bold?F.monoB:F.mono,r.color||"#1B2233",W-P,y,"right")}
       else if(r.t==="text"){ctx.font=F.body;wrapText(ctx,r.text,W-2*P).forEach(l=>{y+=28;text(l,F.body,"#1B2233",P,y)})}
       else if(r.t==="meas"){const colW=(W-2*P-24)/2;r.items.forEach((it,i)=>{const col=i%2,x=P+col*(colW+24);if(col===0)y+=30;text(it[0],F.body,"#5E6677",x,y);text(String(it[1]),F.mono,"#1B2233",x+colW,y,"right")})}
       else if(r.t==="items"){
         const xQ=W-P-290,xP=W-P-150,xA=W-P,dW=xQ-60-P;
-        y+=36;["ITEM","QTY","PRICE","AMOUNT"].forEach((h,i)=>text(h,F.label,"#2F4A7A",[P,xQ,xP,xA][i],y,i?"right":"left"));
+        y+=36;["ITEM","QTY","PRICE","AMOUNT"].forEach((h,i)=>text(h,F.label,B.label,[P,xQ,xP,xA][i],y,i?"right":"left"));
         y+=12;if(draw){ctx.fillStyle="#DCDFE7";ctx.fillRect(P,y,W-2*P,2)}
         for(const it of r.items){
           ctx.font=F.body;const lines=wrapText(ctx,it.desc||"Item",dW);y+=32;
@@ -1173,6 +1223,18 @@ function renderSettings(){
   </div>
 
   <div class="panel">
+    <h3>Logo & brand colour <span style="text-transform:none;letter-spacing:0;font-weight:500">· optional</span></h3>
+    <span class="muted" style="font-size:.85rem">Used on invoices, receipts and job cards. Leave them off to keep the standard tape-measure look.</span>
+    ${brandPreview()}
+    <div class="row">${S.shop.logoId?`<label class="btn" for="br-logo">Change logo</label><button class="btn danger" onclick="removeLogo()">Remove logo</button>`:`<label class="btn" for="br-logo">Add logo</label>`}
+      <input id="br-logo" type="file" accept="image/*" hidden onchange="pickLogo(this)"></div>
+    <span class="muted" style="font-size:.8rem">A PNG with a see-through background looks best.</span>
+    <label class="row" style="font-weight:600"><input type="checkbox" id="br-on" ${S.shop.brandOn?"checked":""} style="width:auto" onchange="document.getElementById('br-colwrap').hidden=!this.checked"> Use my own brand colour</label>
+    <div id="br-colwrap" class="row" ${S.shop.brandOn?"":"hidden"}><input id="br-col" type="color" value="${esc(S.shop.brandColor||"#7A2E4B")}" style="width:64px;height:44px;padding:2px"><span class="muted" style="font-size:.85rem">Tap the square to pick a colour.</span></div>
+    <button class="btn primary" style="align-self:flex-start" onclick="saveBrand()">Save brand colour</button>
+  </div>
+
+  <div class="panel">
     <h3>Invoices</h3>
     <div class="grid2"><label class="f">Number prefix<input id="iv-prefix" value="${esc(S.shop.invPrefix??"INV-")}"></label><label class="f">Next invoice number<input id="iv-next" inputmode="numeric" value="${esc(nextInvoiceNumber().n)}"></label></div>
     <div class="grid2"><label class="f">Days to pay<input id="iv-days" inputmode="numeric" value="${esc(S.shop.invDays??7)}"></label><label class="f">Default tax %<input id="iv-tax" inputmode="decimal" value="${esc(S.shop.invTax??"")}" placeholder="0"></label></div>
@@ -1265,7 +1327,7 @@ async function importBackup(input){
       const blob=await (await fetch(url)).blob();await IDB.put("photos",id,blob);S.photoUrls[id]=URL.createObjectURL(blob);
     }
     if(data.shop){const keep={geminiKey:S.shop.geminiKey,geminiModel:S.shop.geminiModel};await saveShopData({...data.shop,...Object.fromEntries(Object.entries(keep).filter(([,v])=>v))})}
-    S.importMsg=`Restored. ${added} records added, ${updated} updated. Records already on this phone that were newer were kept.`;
+    await loadLogo();S.importMsg=`Restored. ${added} records added, ${updated} updated. Records already on this phone that were newer were kept.`;
   }catch(e){S.importMsg="That file isn't an Order Book backup, or it's damaged."}
   render();
 }
@@ -1421,7 +1483,7 @@ function renderKeep(id){const el=document.getElementById(id);const p=el.selectio
     for(const col of Object.keys(COLS))for(const [k,v] of await IDB.entries(col))S[col][k]={...v,id:k};
     S.shop=(await IDB.get("settings","shop"))||{};
     for(const [k,b] of await IDB.entries("photos"))S.photoUrls[k]=URL.createObjectURL(b);
-    S.ready=true;render();
+    S.ready=true;await loadLogo();render();
   }catch(e){
     $("#main").innerHTML=`<div class="note">This browser can't store records. Open the app in Chrome, and make sure you're not in an incognito tab.</div>`;
   }
