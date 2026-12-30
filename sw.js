@@ -1,5 +1,5 @@
 // Order Book offline cache. Bump VERSION when you change the app files.
-const VERSION = "order-book-v1";
+const VERSION = "order-book-v2";
 const CORE = ["./", "index.html", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", e => {
@@ -31,7 +31,7 @@ self.addEventListener("fetch", e => {
 
   // Everything else (icons, fonts): serve from cache, refresh in the background.
   const sameOrigin = url.origin === self.location.origin;
-  const fonts = url.hostname === "fonts.googleapis.com" || url.hostname === "fonts.gstatic.com";
+  const fonts = url.hostname === "fonts.googleapis.com" || url.hostname === "fonts.gstatic.com" || url.hostname === "cdnjs.cloudflare.com";
   if (!sameOrigin && !fonts) return;
   e.respondWith(
     caches.match(req).then(hit => {

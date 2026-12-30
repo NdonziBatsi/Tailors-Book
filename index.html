@@ -39,7 +39,13 @@ header.top{position:sticky;top:0;z-index:5;background:var(--surface);border-bott
 .brand h1{font-family:var(--display);font-weight:800;font-size:1.45rem;letter-spacing:-.01em;margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .gear{background:none;border:1px solid var(--line);color:var(--ink);border-radius:8px;padding:6px 10px;font:600 .82rem var(--body);cursor:pointer;white-space:nowrap}
 .gear[aria-current="true"]{background:var(--ink);color:var(--surface);border-color:var(--ink)}
-nav.tabs{display:flex;gap:2px}
+nav.tabs{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none}
+.invline{display:grid;grid-template-columns:minmax(0,1fr) 56px 90px auto;gap:8px;align-items:center}
+.invhead{font-size:.75rem;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.kv{display:flex;flex-direction:column;gap:6px}
+.kvrow{display:flex;justify-content:space-between;gap:12px;font-size:.92rem}
+.kvrow b{font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+.kvrow.big{border-top:1px solid var(--line);padding-top:8px;font-weight:700;font-size:1rem}
 nav.tabs button{flex:1;background:none;border:0;border-bottom:3px solid transparent;padding:10px 2px;font:600 .88rem var(--body);color:var(--muted);cursor:pointer;white-space:nowrap}
 nav.tabs button[aria-current="true"]{color:var(--ink);border-bottom-color:var(--tape)}
 main{padding-block:18px 64px;display:flex;flex-direction:column;gap:18px}
@@ -141,6 +147,7 @@ code{font-family:var(--mono);font-size:.85em;background:var(--bg);padding:1px 5p
     <nav class="tabs" aria-label="Sections">
       <button id="tab-orders" onclick="go('orders')">Orders</button>
       <button id="tab-clients" onclick="go('clients')">Clients</button>
+      <button id="tab-invoices" onclick="go('invoices')">Invoices</button>
       <button id="tab-fabric" onclick="go('fabric')">Fabric</button>
       <button id="tab-money" onclick="go('money')">Money</button>
       <button id="tab-scan" onclick="go('scan')">Scan</button>
@@ -157,8 +164,8 @@ const MEAS=[["neck","Neck"],["shoulder","Shoulder"],["bust","Bust / Chest"],["un
 const STATUSES=["Measured","Cutting","Sewing","Fitting","Ready","Collected"];
 const PHOTO_LABELS=["Fabric","Style reference","Fitting","Finished"];
 const LOW_STOCK=2, BACKUP_DAYS=7, DEFAULT_MODEL="gemini-flash-latest";
-const COLS={clients:"clients",orders:"orders",fabrics:"fabrics"};
-const S={clients:{},orders:{},fabrics:{},shop:{},photoUrls:{},view:"orders",id:null,ctx:null,filter:"active",q:"",cq:"",fq:"",scan:{status:"idle"},confirmDel:false,status:null,msgTpl:null,msgText:"",doc:null,confirmPay:null,confirmPhoto:null,uploading:false,fabPhoto:undefined,ready:false,importMsg:null,aiTest:null};
+const COLS={clients:"clients",orders:"orders",fabrics:"fabrics",invoices:"invoices"};
+const S={clients:{},orders:{},fabrics:{},invoices:{},ifilter:"unpaid",iq:"",shop:{},photoUrls:{},view:"orders",id:null,ctx:null,filter:"active",q:"",cq:"",fq:"",scan:{status:"idle"},confirmDel:false,status:null,msgTpl:null,msgText:"",doc:null,confirmPay:null,confirmPhoto:null,uploading:false,fabPhoto:undefined,ready:false,importMsg:null,aiTest:null};
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const num=v=>{if(v==null||v==="")return null;const n=parseFloat(String(v).replace(/[^0-9.\-]/g,""));return isNaN(n)?null:n};
@@ -182,8 +189,8 @@ function showPhoto(id){$("#viewer-img").src=photoUrl(id);$("#viewer").hidden=fal
 
 /* ---------- On-device storage (IndexedDB) ---------- */
 const IDB={db:null,
-  open(){return new Promise((res,rej)=>{const r=indexedDB.open("orderbook",1);
-    r.onupgradeneeded=()=>{const d=r.result;["clients","orders","fabrics","settings","photos"].forEach(s=>{if(!d.objectStoreNames.contains(s))d.createObjectStore(s)})};
+  open(){return new Promise((res,rej)=>{const r=indexedDB.open("orderbook",2);
+    r.onupgradeneeded=()=>{const d=r.result;["clients","orders","fabrics","invoices","settings","photos"].forEach(s=>{if(!d.objectStoreNames.contains(s))d.createObjectStore(s)})};
     r.onsuccess=()=>{this.db=r.result;res()};r.onerror=()=>rej(r.error)})},
   run(store,mode,fn){return new Promise((res,rej)=>{const t=this.db.transaction(store,mode);const req=fn(t.objectStore(store));t.oncomplete=()=>res(req&&req.result);t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error)})},
   put(store,key,value){return this.run(store,"readwrite",s=>s.put(value,key))},
@@ -359,7 +366,8 @@ function renderOrder(){
   </div>
 
   <div class="panel">
-    <h3>Receipt & job card</h3>
+    <h3>Invoice, receipt & job card</h3>
+    ${(()=>{const iv=orderInvoice(o);return iv?`<button class="item" style="border:1px solid var(--line);border-radius:8px" onclick="go('invoice','${esc(iv.id)}')"><div class="t">${esc(iv.number)}</div><div class="r">${money(invTotals(iv).total)}</div><div class="s">${invPill(iv)}</div><div class="r muted">Open invoice</div></button>`:`<button class="btn primary" style="align-self:flex-start" onclick="go('invoiceForm',null,'${esc(o.id)}')">Create invoice</button>`})()}
     <div class="row"><button class="btn" onclick="makeDoc('receipt')">Make receipt</button><button class="btn" onclick="makeDoc('job')">Make job card</button></div>
     ${S.doc?`<div class="preview"><img src="${S.doc.url}" alt="${esc(S.doc.label)}"></div>
       <div class="row">${canShareFiles()?`<button class="btn wa" onclick="shareDoc()">Share</button>`:""}<button class="btn primary" onclick="saveDoc()">Save image</button></div>`:""}
@@ -417,6 +425,18 @@ function drawCard(rows){
       else if(r.t==="kv"){y+=32;text(r.k,r.bold?'700 22px Figtree, sans-serif':F.body,r.bold?"#1B2233":"#5E6677",P,y);text(r.v,r.bold?F.monoB:F.mono,r.color||"#1B2233",W-P,y,"right")}
       else if(r.t==="text"){ctx.font=F.body;wrapText(ctx,r.text,W-2*P).forEach(l=>{y+=28;text(l,F.body,"#1B2233",P,y)})}
       else if(r.t==="meas"){const colW=(W-2*P-24)/2;r.items.forEach((it,i)=>{const col=i%2,x=P+col*(colW+24);if(col===0)y+=30;text(it[0],F.body,"#5E6677",x,y);text(String(it[1]),F.mono,"#1B2233",x+colW,y,"right")})}
+      else if(r.t==="items"){
+        const xQ=W-P-290,xP=W-P-150,xA=W-P,dW=xQ-60-P;
+        y+=36;["ITEM","QTY","PRICE","AMOUNT"].forEach((h,i)=>text(h,F.label,"#2F4A7A",[P,xQ,xP,xA][i],y,i?"right":"left"));
+        y+=12;if(draw){ctx.fillStyle="#DCDFE7";ctx.fillRect(P,y,W-2*P,2)}
+        for(const it of r.items){
+          ctx.font=F.body;const lines=wrapText(ctx,it.desc||"Item",dW);y+=32;
+          const q=num(it.qty)??1,p=num(it.price)||0;
+          text(String(q),F.mono,"#1B2233",xQ,y,"right");text(money(p),F.mono,"#1B2233",xP,y,"right");text(money(r2(q*p)),F.mono,"#1B2233",xA,y,"right");
+          lines.forEach((l,i)=>{if(i)y+=26;text(l,F.body,"#1B2233",P,y)});
+          y+=12;if(draw){ctx.fillStyle="#EEF0F4";ctx.fillRect(P,y,W-2*P,1)}
+        }
+      }
       else if(r.t==="foot"){y+=40;text(r.text,F.small,"#5E6677",W/2,y,"center")}
     }
     return y+P;
@@ -457,12 +477,12 @@ async function makeDoc(kind){
   S.doc={blob,url:URL.createObjectURL(blob),label:kind==="receipt"?"Receipt":"Job card",name:`${kind==="receipt"?"receipt":"job-card"}-${slug}-${today()}.png`};
   render();
 }
-function canShareFiles(){try{return !!(navigator.canShare&&navigator.canShare({files:[new File(["x"],"x.png",{type:"image/png"})]}))}catch(e){return false}}
+function canShareFiles(type){type=type||"image/png";try{return !!(navigator.canShare&&navigator.canShare({files:[new File(["x"],type==="application/pdf"?"x.pdf":"x.png",{type})]}))}catch(e){return false}}
 function downloadBlob(blob,name){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)}
 function saveDoc(){if(S.doc){downloadBlob(S.doc.blob,S.doc.name);toast("Saved to your downloads")}}
-async function shareDoc(){
+async function shareDoc(isInvoice){
   if(!S.doc)return;
-  try{await navigator.share({files:[new File([S.doc.blob],S.doc.name,{type:"image/png"})],title:S.doc.label})}catch(e){if(e&&e.name!=="AbortError")toast("Couldn't open sharing. Save the image instead.")}
+  try{await navigator.share({files:[new File([S.doc.blob],S.doc.name,{type:S.doc.type||"image/png"})],title:S.doc.label});if(isInvoice)markSent()}catch(e){if(e&&e.name!=="AbortError")toast("Couldn't open sharing. Save the file instead.")}
 }
 
 /* ---------- Clients ---------- */
@@ -492,7 +512,9 @@ function renderClient(){
     ${c.notes?`<div><h3>Notes</h3><p style="margin-top:4px;white-space:pre-wrap">${esc(c.notes)}</p></div>`:""}
   </div>
   <div class="row spread"><h2 style="font-size:1.1rem">Orders <span class="muted" style="font-size:.85rem;font-weight:500">· ${money(spent)} paid in total</span></h2><button class="btn primary" onclick="go('orderForm',null,'${esc(c.id)}')">New order</button></div>
-  ${orders.length?`<div class="list">${orders.map(orderRow).join("")}</div>`:`<div class="list"><div class="empty">No orders for ${esc(c.name)} yet.</div></div>`}`;
+  ${orders.length?`<div class="list">${orders.map(orderRow).join("")}</div>`:`<div class="list"><div class="empty">No orders for ${esc(c.name)} yet.</div></div>`}
+  ${(()=>{const iv=Object.values(S.invoices).filter(i=>i.clientId===c.id).sort((a,b)=>(b.issueDate||"").localeCompare(a.issueDate||""));
+    return iv.length?`<h2 style="font-size:1.1rem">Invoices</h2><div class="list">${iv.map(invRow).join("")}</div>`:""})()}`;
 }
 function measInputs(prefix,mm,extra){
   return `<div class="mgrid">${MEAS.map(([k,l])=>`<label class="f">${l}<input id="${prefix}m-${k}" inputmode="decimal" value="${esc(mm&&mm[k]!=null?mm[k]:"")}"></label>`).join("")}</div>
@@ -535,7 +557,12 @@ async function delRecord(col,back){
   if(!S.confirmDel){S.confirmDel=true;return render()}
   try{
     const rec=S[col][S.id];
-    if(col==="orders")for(const p of rec.photos||[])await deletePhoto(p.id);
+    if(col==="orders"){
+      for(const p of rec.photos||[])await deletePhoto(p.id);
+      // keep linked invoices whole: copy the order's payments onto them and unlink
+      for(const iv of Object.values(S.invoices).filter(i=>i.orderId===rec.id))
+        await upd8("invoices",iv.id,{payments:invPayments(iv).map(({amount,date,note})=>({amount,date,note})),orderId:"",updatedAt:now()});
+    }
     if(col==="fabrics"&&rec.photoId)await deletePhoto(rec.photoId);
     await del(col,S.id);toast("Deleted");go(back);
   }catch(e){S.status=errMsg(e);render()}
@@ -654,13 +681,279 @@ async function saveFabric(){
   try{await put("fabrics",S.id,data);toast("Fabric saved");go("fabric")}catch(e){S.status=errMsg(e);render()}
 }
 
+/* ---------- Invoices ---------- */
+const r2=n=>Math.round((n||0)*100)/100;
+function invTotals(inv){
+  const sub=r2((inv.items||[]).reduce((s,it)=>s+(num(it.qty)||0)*(num(it.price)||0),0));
+  const disc=Math.min(sub,num(inv.discount)||0),taxRate=num(inv.taxRate)||0;
+  const tax=r2((sub-disc)*taxRate/100);
+  return {sub,disc,taxRate,tax,total:r2(sub-disc+tax)};
+}
+const linkedOrder=inv=>inv.orderId&&S.orders[inv.orderId];
+function invPayments(inv){
+  const o=linkedOrder(inv);
+  if(o){const p=[];if(num(o.deposit))p.push({amount:num(o.deposit),date:o.depositDate||(o.createdAt||"").slice(0,10),note:"Deposit",dep:true});(o.payments||[]).forEach((x,i)=>p.push({...x,i}));return p}
+  return (inv.payments||[]).map((x,i)=>({...x,i}));
+}
+const invPaid=inv=>r2(invPayments(inv).reduce((s,p)=>s+(num(p.amount)||0),0));
+const invBalance=inv=>r2(invTotals(inv).total-invPaid(inv));
+function invStatus(inv){
+  if(inv.status==="cancelled")return "Cancelled";
+  const t=invTotals(inv).total,b=invBalance(inv);
+  if(t>0&&b<=0)return "Paid";
+  if(inv.status==="sent"&&daysTo(inv.dueDate)!=null&&daysTo(inv.dueDate)<0)return "Overdue";
+  if(invPaid(inv)>0)return "Part paid";
+  return inv.status==="sent"?"Sent":"Draft";
+}
+const INV_PILL={Draft:"done",Sent:"","Part paid":"warn",Overdue:"bad",Paid:"ok",Cancelled:"done"};
+const invPill=inv=>{const s=invStatus(inv);return `<span class="pill ${INV_PILL[s]}">${s}</span>`};
+const isOpen=inv=>["Sent","Part paid","Overdue"].includes(invStatus(inv));
+const invClient=inv=>S.clients[inv.clientId]||{name:inv.clientName||"Unknown client"};
+const orderInvoice=o=>Object.values(S.invoices).find(i=>i.orderId===o.id&&i.status!=="cancelled");
+function nextInvoiceNumber(){
+  const prefix=S.shop.invPrefix??"INV-";
+  const used=Object.values(S.invoices).map(i=>parseInt(String(i.number||"").replace(/\D/g,""),10)).filter(n=>!isNaN(n));
+  const n=Math.max(num(S.shop.invNext)||1,(used.length?Math.max(...used):0)+1);
+  return {number:prefix+String(n).padStart(4,"0"),n};
+}
+function addDays(d,n){const x=new Date(d+"T00:00");x.setDate(x.getDate()+n);x.setMinutes(x.getMinutes()-x.getTimezoneOffset());return x.toISOString().slice(0,10)}
+function invRow(inv){
+  const b=invBalance(inv),c=invClient(inv),st=invStatus(inv);
+  return `<button class="item" onclick="go('invoice','${esc(inv.id)}')">
+    <div class="t">${esc(inv.number)} <span class="muted" style="font-weight:400">· ${esc(c.name)}</span></div>
+    <div class="r">${money(invTotals(inv).total)}</div>
+    <div class="s">${invPill(inv)} ${inv.dueDate&&st!=="Paid"&&st!=="Cancelled"?"· due "+esc(fmtDate(inv.dueDate)):""}</div>
+    <div class="r ${b>0&&st!=="Cancelled"?"":"muted"}">${st==="Cancelled"?"":b>0?money(b)+" owed":"Paid"}</div>
+  </button>`;
+}
+function renderInvoices(){
+  const all=Object.values(S.invoices);
+  const open=all.filter(isOpen),over=all.filter(i=>invStatus(i)==="Overdue");
+  const filters={unpaid:["Unpaid",isOpen],overdue:["Overdue",i=>invStatus(i)==="Overdue"],draft:["Drafts",i=>invStatus(i)==="Draft"],paid:["Paid",i=>invStatus(i)==="Paid"],all:["All",()=>true]};
+  if(!filters[S.ifilter])S.ifilter="unpaid";
+  const q=(S.iq||"").toLowerCase();
+  const list=all.filter(filters[S.ifilter][1]).filter(i=>!q||(i.number+" "+invClient(i).name).toLowerCase().includes(q)).sort((a,b)=>(b.issueDate||"").localeCompare(a.issueDate||"")||(b.number||"").localeCompare(a.number||""));
+  return `<div class="stats">
+    <div class="stat"><b>${money(open.reduce((s,i)=>s+Math.max(0,invBalance(i)),0))}</b><span>outstanding</span></div>
+    <div class="stat"><b style="color:${over.length?"var(--bad)":"inherit"}">${money(over.reduce((s,i)=>s+Math.max(0,invBalance(i)),0))}</b><span>overdue (${over.length})</span></div>
+    <div class="stat"><b>${all.filter(i=>invStatus(i)==="Draft").length}</b><span>drafts not sent</span></div>
+  </div>
+  <div class="row spread"><h2>Invoices</h2><button class="btn primary" onclick="go('invoiceForm',null)">New invoice</button></div>
+  <div class="chips">${Object.entries(filters).map(([k,[l]])=>`<button class="chip" aria-pressed="${S.ifilter===k}" onclick="S.ifilter='${k}';render()">${l}</button>`).join("")}</div>
+  <input id="q-inv" type="search" placeholder="Search invoice number or client" value="${esc(S.iq||"")}" oninput="S.iq=this.value;renderKeep('q-inv')">
+  ${list.length?`<div class="list">${list.map(invRow).join("")}</div>`:
+   `<div class="list"><div class="empty"><b>${all.length?"Nothing here":"No invoices yet"}</b>${all.length?"Try another filter.":"Open an order and tap Create invoice, or make one here for alterations and other work."}</div></div>`}`;
+}
+
+/* invoice form */
+let itemSeq=0;
+function itemRow(it={}){const i=itemSeq++;return `<div class="invline" data-item>
+  <input id="it-d${i}" placeholder="Description, e.g. Wedding dress" value="${esc(it.desc)}" oninput="invPreview()">
+  <input id="it-q${i}" inputmode="decimal" placeholder="Qty" value="${esc(it.qty??1)}" oninput="invPreview()">
+  <input id="it-p${i}" inputmode="decimal" placeholder="Price" value="${esc(it.price??"")}" oninput="invPreview()">
+  <button class="btn small" onclick="this.parentElement.remove();invPreview()" aria-label="Remove line">✕</button></div>`}
+function readItems(){return [...document.querySelectorAll("[data-item]")].map(r=>{const [d,q,p]=r.querySelectorAll("input");return {desc:d.value.trim(),qty:num(q.value)??1,price:num(p.value)||0}}).filter(it=>it.desc||it.price)}
+function invPreview(){
+  const el=document.getElementById("inv-totals");if(!el)return;
+  const t=invTotals({items:readItems(),discount:val("i-disc"),taxRate:val("i-tax")});
+  el.innerHTML=`<div class="kvrow"><span>Subtotal</span><b>${money(t.sub)}</b></div>${t.disc?`<div class="kvrow"><span>Discount</span><b>-${money(t.disc)}</b></div>`:""}${t.tax?`<div class="kvrow"><span>Tax (${t.taxRate}%)</span><b>${money(t.tax)}</b></div>`:""}<div class="kvrow big"><span>Total</span><b>${money(t.total)}</b></div>`;
+}
+function renderInvoiceForm(){
+  let inv=S.id?S.invoices[S.id]:null;
+  if(S.id&&!inv)return `<button class="back" onclick="go('invoices')">← Invoices</button><div class="empty">This invoice was removed.</div>`;
+  if(!inv){
+    const o=S.ctx&&S.orders[S.ctx];const t=today();
+    inv={clientId:o?o.clientId:"",orderId:o?o.id:"",issueDate:t,dueDate:addDays(t,num(S.shop.invDays)??7),taxRate:num(S.shop.invTax)||"",discount:"",notes:S.shop.invNotes||"",
+      items:o?[{desc:[o.garment,o.fabric].filter(Boolean).join(" · "),qty:1,price:num(o.price)??""}]:[{qty:1}]};
+  }
+  const clients=Object.values(S.clients).sort((a,b)=>(a.name||"").localeCompare(b.name||""));
+  const orders=Object.values(S.orders).sort((a,b)=>(b.createdAt||"").localeCompare(a.createdAt||""));
+  setTimeout(invPreview,0);
+  return `<button class="back" onclick="${S.id?`go('invoice','${esc(S.id)}')`:S.ctx?`go('order','${esc(S.ctx)}')`:"go('invoices')"}">← Back</button>
+  <h2>${S.id?"Edit "+esc(inv.number):"New invoice"}</h2>
+  <div class="panel">
+    <label class="f">Client<select id="i-client">
+      <option value="">Choose a client…</option>
+      ${clients.map(c=>`<option value="${esc(c.id)}" ${c.id===inv.clientId?"selected":""}>${esc(c.name)}</option>`).join("")}</select></label>
+    <label class="f">Linked order<select id="i-order">
+      <option value="">Not linked to an order</option>
+      ${orders.map(o=>`<option value="${esc(o.id)}" ${o.id===inv.orderId?"selected":""}>${esc(o.garment||"Garment")} · ${esc(clientName(o))}</option>`).join("")}</select></label>
+    <span class="muted" style="font-size:.8rem">A linked invoice shares the order's payments, and saving it sets the order's price to the invoice total.</span>
+    <div class="grid2"><label class="f">Invoice date<input id="i-issue" type="date" value="${esc(inv.issueDate)}"></label><label class="f">Due date<input id="i-due" type="date" value="${esc(inv.dueDate)}"></label></div>
+  </div>
+  <div class="panel">
+    <div class="invline invhead" aria-hidden="true"><span>Item</span><span>Qty</span><span>Price</span><span></span></div>
+    <div id="inv-items" style="display:flex;flex-direction:column;gap:8px">${(inv.items||[]).map(itemRow).join("")}</div>
+    <button class="btn small" style="align-self:flex-start" onclick="document.getElementById('inv-items').insertAdjacentHTML('beforeend',itemRow());invPreview()">Add line</button>
+    <div class="grid2"><label class="f">Discount (${esc(cur())})<input id="i-disc" inputmode="decimal" value="${esc(inv.discount??"")}" oninput="invPreview()"></label><label class="f">Tax %<input id="i-tax" inputmode="decimal" value="${esc(inv.taxRate??"")}" placeholder="0" oninput="invPreview()"></label></div>
+    <div id="inv-totals" class="kv"></div>
+    <label class="f">Notes on the invoice<textarea id="i-notes" placeholder="Terms, collection details, thank-you note">${esc(inv.notes)}</textarea></label>
+  </div>
+  ${S.status?`<div class="note">${esc(S.status)}</div>`:""}
+  <div class="row spread"><button class="btn primary" onclick="saveInvoice()">Save invoice</button>
+  ${S.id?`<button class="btn danger" onclick="deleteInvoice()">${S.confirmDel?"Tap again to delete":"Delete invoice"}</button>`:""}</div>`;
+}
+async function saveInvoice(){
+  const items=readItems();
+  let clientId=val("i-client"),orderId=val("i-order");
+  const o=orderId&&S.orders[orderId];
+  if(o)clientId=o.clientId;
+  if(!clientId){S.status="Choose a client for this invoice.";return render()}
+  if(!items.length){S.status="Add at least one line with a price.";return render()}
+  const prev=S.id?S.invoices[S.id]:{};
+  const data={...prev,clientId,clientName:(S.clients[clientId]||{}).name||"",orderId:orderId||"",issueDate:val("i-issue")||today(),dueDate:val("i-due"),items,discount:num(val("i-disc")),taxRate:num(val("i-tax")),notes:val("i-notes"),payments:prev.payments||[],status:prev.status||"draft",updatedAt:now(),createdAt:prev.createdAt||now()};
+  try{
+    let id=S.id;
+    if(!id){const nx=nextInvoiceNumber();data.number=nx.number;id=await put("invoices",null,data);await saveShopData({invNext:nx.n+1})}
+    else await put("invoices",id,data);
+    if(o)await upd8("orders",o.id,{price:invTotals(data).total,updatedAt:now()});
+    toast("Invoice "+data.number+" saved");go("invoice",id);
+  }catch(e){S.status=errMsg(e);render()}
+}
+async function deleteInvoice(){
+  if(!S.confirmDel){S.confirmDel=true;return render()}
+  try{await del("invoices",S.id);toast("Invoice deleted");go("invoices")}catch(e){S.status=errMsg(e);render()}
+}
+
+/* invoice detail */
+const invMsg=inv=>{const c=invClient(inv),b=invBalance(inv),t=invTotals(inv).total;
+  return `Hi ${first(c)}, here is invoice ${inv.number} from ${shopName()} for ${money(t)}.${invPaid(inv)>0?` You've paid ${money(invPaid(inv))}, so ${money(Math.max(0,b))} is due`:` Payment is due`}${inv.dueDate?" by "+longDate(inv.dueDate):""}.${S.shop.invPay?"\n\nHow to pay:\n"+S.shop.invPay:""}\n\nThank you!`};
+function renderInvoice(){
+  const inv=S.invoices[S.id];
+  if(!inv)return `<button class="back" onclick="go('invoices')">← Invoices</button><div class="empty">This invoice was removed.</div>`;
+  const c=invClient(inv),t=invTotals(inv),b=invBalance(inv),st=invStatus(inv),o=linkedOrder(inv);
+  if(S.msgTpl!=="inv"){S.msgTpl="inv";S.msgText=invMsg(inv)}
+  const pays=invPayments(inv);
+  return `<button class="back" onclick="go('invoices')">← Invoices</button>
+  <div class="row spread"><div style="min-width:0"><h2>${esc(inv.number)} ${invPill(inv)}</h2>
+    ${S.clients[inv.clientId]?`<button class="back" onclick="go('client','${esc(inv.clientId)}')">${esc(c.name)}</button>`:`<span class="muted">${esc(c.name)}</span>`}
+    ${o?` <span class="muted">·</span> <button class="back" onclick="go('order','${esc(o.id)}')">${esc(o.garment||"Order")}</button>`:""}</div>
+    <button class="btn" onclick="go('invoiceForm','${esc(inv.id)}')">Edit</button></div>
+  <div class="facts">
+    <div><span>Issued</span><b class="txt">${esc(fmtDate(inv.issueDate))}</b></div>
+    <div><span>Due</span><b class="txt" style="color:${st==="Overdue"?"var(--bad)":"inherit"}">${inv.dueDate?esc(fmtDate(inv.dueDate)):"—"}</b></div>
+    <div><span>Total</span><b>${money(t.total)}</b></div>
+    <div><span>Paid</span><b>${money(invPaid(inv))}</b></div>
+    <div><span>Balance</span><b style="color:${b>0?"var(--bad)":"var(--ok)"}">${b>0?money(b):"Paid"}</b></div>
+    <div><span>Status</span><b class="txt">${st}</b></div>
+  </div>
+  <div class="panel">
+    <h3>Items</h3>
+    <div class="kv">${(inv.items||[]).map(it=>`<div class="kvrow"><span>${esc(it.desc||"Item")}${(num(it.qty)||1)!==1?` <span class="muted">× ${esc(it.qty)} @ ${money(num(it.price))}</span>`:""}</span><b>${money(r2((num(it.qty)||0)*(num(it.price)||0)))}</b></div>`).join("")}
+      ${t.disc||t.tax?`<div class="kvrow"><span>Subtotal</span><b>${money(t.sub)}</b></div>`:""}
+      ${t.disc?`<div class="kvrow"><span>Discount</span><b>-${money(t.disc)}</b></div>`:""}
+      ${t.tax?`<div class="kvrow"><span>Tax (${t.taxRate}%)</span><b>${money(t.tax)}</b></div>`:""}
+      <div class="kvrow big"><span>Total</span><b>${money(t.total)}</b></div></div>
+    ${inv.notes?`<p class="muted" style="white-space:pre-wrap;font-size:.9rem">${esc(inv.notes)}</p>`:""}
+  </div>
+  <div class="panel">
+    <h3>Payments${o?` <span style="text-transform:none;letter-spacing:0;font-weight:500">· shared with the order</span>`:""}</h3>
+    ${pays.length?`<div>${pays.map(p=>`<div class="pay"><span class="muted">${esc(fmtDate(p.date))}</span><span>${esc(p.note||"Payment")}</span><span class="amt">${money(num(p.amount))}</span>
+      ${!p.dep?`<button class="btn small danger" onclick="invRemovePayment(${p.i})">${S.confirmPay===p.i?"Confirm":"Remove"}</button>`:"<span></span>"}</div>`).join("")}</div>`:`<span class="muted">No payments yet.</span>`}
+    ${st!=="Cancelled"&&b>0?`<div class="grid3">
+      <label class="f">Amount<input id="p-amt" inputmode="decimal" placeholder="${esc(b)}"></label>
+      <label class="f">Date<input id="p-date" type="date" value="${today()}"></label>
+      <label class="f">Note<input id="p-note" placeholder="Cash, EcoCash, bank…"></label>
+      <button class="btn primary" onclick="invAddPayment()">Add</button></div>
+      <button class="btn small" style="align-self:flex-start" onclick="document.getElementById('p-amt').value='${esc(b)}';invAddPayment()">Mark fully paid (${money(b)})</button>`:""}
+  </div>
+  ${st!=="Cancelled"?`<div class="panel">
+    <h3>Send to ${esc(first(c))}</h3>
+    <div class="row"><button class="btn primary" onclick="makeInvoiceDoc('pdf')">Make PDF</button><button class="btn" onclick="makeInvoiceDoc('png')">Make image</button></div>
+    ${S.doc?`<div class="preview"><img src="${S.doc.previewUrl||S.doc.url}" alt="${esc(S.doc.label)}"></div>
+      <div class="row">${canShareFiles(S.doc.type)?`<button class="btn wa" onclick="shareDoc(true)">Share ${S.doc.type==="application/pdf"?"PDF":"image"}</button>`:""}<button class="btn" onclick="saveDoc();markSent()">Save ${S.doc.type==="application/pdf"?"PDF":"image"}</button></div>`:""}
+    <label class="f">Message<textarea id="msg-text" style="min-height:140px" oninput="S.msgText=this.value;updateInvWa()">${esc(S.msgText)}</textarea></label>
+    <div class="row">${c.phone?`<a class="btn wa" id="wa-link" target="_blank" rel="noopener" href="${esc(waHref(c.phone,S.msgText))}" onclick="markSent()">Open in WhatsApp</a>`:""}
+      <button class="btn" onclick="copy(document.getElementById('msg-text').value,'Message copied')">Copy message</button></div>
+    <span class="muted" style="font-size:.8rem">Share the PDF first, then send the message. ${inv.status==="sent"?`Sent ${inv.sentAt?esc(fmtDate(inv.sentAt.slice(0,10))):""}.`:`Sharing or messaging marks the invoice as sent. <a href="#" onclick="markSent();return false">Mark as sent now</a>`}</span>
+  </div>`:""}
+  <div class="row spread">
+    ${inv.status==="sent"&&st!=="Paid"?`<button class="btn small" onclick="setInvStatus('draft')">Mark as not sent</button>`:"<span></span>"}
+    <button class="btn small danger" onclick="setInvStatus('${st==="Cancelled"?"draft":"cancelled"}')">${st==="Cancelled"?"Reopen invoice":"Cancel invoice"}</button>
+  </div>`;
+}
+function updateInvWa(){const a=document.getElementById("wa-link");const inv=S.invoices[S.id];if(a&&inv)a.href=waHref(invClient(inv).phone,S.msgText)}
+async function markSent(){
+  const inv=S.invoices[S.id];if(!inv||inv.status==="sent"||inv.status==="cancelled")return;
+  await upd8("invoices",inv.id,{status:"sent",sentAt:now(),updatedAt:now()});setTimeout(render,300);
+}
+async function setInvStatus(s){
+  const inv=S.invoices[S.id];if(!inv)return;
+  await upd8("invoices",inv.id,{status:s,updatedAt:now()});toast(s==="cancelled"?"Invoice cancelled":s==="draft"?"Invoice reopened as a draft":"Updated");render();
+}
+async function invAddPayment(){
+  const a=num(val("p-amt"));if(!a){toast("Enter the amount paid");return}
+  const inv=S.invoices[S.id],o=linkedOrder(inv);
+  const p={amount:a,date:val("p-date")||today(),note:val("p-note")};
+  try{
+    if(o)await upd8("orders",o.id,{payments:[...(o.payments||[]),p],updatedAt:now()});
+    else await upd8("invoices",inv.id,{payments:[...(inv.payments||[]),p],updatedAt:now()});
+    toast("Payment of "+money(a)+" recorded");S.msgTpl=null;render();
+  }catch(e){toast(errMsg(e))}
+}
+async function invRemovePayment(i){
+  if(S.confirmPay!==i){S.confirmPay=i;return render()}
+  const inv=S.invoices[S.id],o=linkedOrder(inv);S.confirmPay=null;
+  try{
+    if(o){const p=[...(o.payments||[])];p.splice(i,1);await upd8("orders",o.id,{payments:p,updatedAt:now()})}
+    else{const p=[...(inv.payments||[])];p.splice(i,1);await upd8("invoices",inv.id,{payments:p,updatedAt:now()})}
+    toast("Payment removed");S.msgTpl=null;render();
+  }catch(e){toast(errMsg(e))}
+}
+let pdfLib=null;
+function loadPdfLib(){
+  if(window.jspdf)return Promise.resolve(window.jspdf);
+  if(pdfLib)return pdfLib;
+  pdfLib=new Promise((res,rej)=>{const s=document.createElement("script");s.src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js";s.onload=()=>window.jspdf?res(window.jspdf):rej();s.onerror=()=>{pdfLib=null;rej()};document.head.appendChild(s)});
+  return pdfLib;
+}
+async function makeInvoiceDoc(kind){
+  const inv=S.invoices[S.id];if(!inv)return;
+  const c=invClient(inv),t=invTotals(inv),b=invBalance(inv),paidAmt=invPaid(inv),st=invStatus(inv);
+  try{await document.fonts.ready}catch(e){}
+  const rows=[{t:"title",text:S.shop.name||"Order Book"}];
+  if(S.shop.phone||S.shop.address)rows.push({t:"sub",text:[S.shop.phone,S.shop.address].filter(Boolean).join(" · ")});
+  rows.push({t:"rule"},{t:"label",text:"Invoice "+inv.number+(st==="Paid"?"  ·  Paid":"")},
+    {t:"sub",text:"Bill to: "+(c.name||""),right:"Date: "+fmtLong(inv.issueDate)});
+  rows.push({t:"sub",text:c.phone||"",right:inv.dueDate?"Due: "+fmtLong(inv.dueDate):""});
+  rows.push({t:"items",items:inv.items||[]},{t:"rule"});
+  if(t.disc||t.tax)rows.push({t:"kv",k:"Subtotal",v:money(t.sub)});
+  if(t.disc)rows.push({t:"kv",k:"Discount",v:"-"+money(t.disc)});
+  if(t.tax)rows.push({t:"kv",k:`Tax (${t.taxRate}%)`,v:money(t.tax)});
+  rows.push({t:"kv",k:"Total",v:money(t.total),bold:true});
+  if(paidAmt>0)rows.push({t:"kv",k:"Paid",v:money(paidAmt)});
+  rows.push({t:"kv",k:b>0?"Balance due":"Balance",v:b>0?money(b):"Paid in full",bold:true,color:b>0?"#B4312A":"#21704A"});
+  if(S.shop.invPay&&b>0)rows.push({t:"label",text:"How to pay"},{t:"text",text:S.shop.invPay});
+  if(inv.notes)rows.push({t:"label",text:"Notes"},{t:"text",text:inv.notes});
+  rows.push({t:"foot",text:"Thank you for your business."});
+  const cv=drawCard(rows);
+  const png=await new Promise(r=>cv.toBlob(r,"image/png"));
+  const base=`invoice-${String(inv.number).replace(/[^A-Za-z0-9-]+/g,"")}-${(c.name||"client").toLowerCase().replace(/[^a-z0-9]+/g,"-")}`;
+  if(S.doc){URL.revokeObjectURL(S.doc.url);if(S.doc.previewUrl)URL.revokeObjectURL(S.doc.previewUrl)}
+  if(kind==="png"){S.doc={blob:png,url:URL.createObjectURL(png),type:"image/png",label:"Invoice",name:base+".png"};return render()}
+  toast("Making the PDF…");
+  try{
+    const {jsPDF}=await loadPdfLib();
+    const W=595.28,H=Math.max(841.89,W*cv.height/cv.width);
+    const pdf=new jsPDF({unit:"pt",format:[W,H],compress:true});
+    pdf.setFillColor(255,255,255);pdf.rect(0,0,W,H,"F");
+    pdf.addImage(cv.toDataURL("image/jpeg",0.92),"JPEG",0,0,W,W*cv.height/cv.width);
+    pdf.setProperties({title:"Invoice "+inv.number,author:S.shop.name||""});
+    const blob=pdf.output("blob");
+    S.doc={blob,url:URL.createObjectURL(blob),previewUrl:URL.createObjectURL(png),type:"application/pdf",label:"Invoice PDF",name:base+".pdf"};
+    render();
+  }catch(e){toast("The PDF maker needs internet the first time. Make an image instead, or try again online.")}
+}
+
 /* ---------- Money ---------- */
 function incomeEvents(){
   const ev=[];
   Object.values(S.orders).forEach(o=>{
     if(num(o.deposit))ev.push({date:o.depositDate||(o.createdAt||"").slice(0,10),amt:num(o.deposit)});
     (o.payments||[]).forEach(p=>ev.push({date:p.date||"",amt:num(p.amount)||0}));
-  });return ev;
+  });
+  Object.values(S.invoices).forEach(i=>{if(!linkedOrder(i))(i.payments||[]).forEach(p=>ev.push({date:p.date||"",amt:num(p.amount)||0}))});
+  return ev;
 }
 function renderMoney(){
   const ev=incomeEvents();
@@ -669,7 +962,8 @@ function renderMoney(){
   months.forEach(m=>m.total=ev.filter(e=>(e.date||"").startsWith(m.key)).reduce((s,e)=>s+e.amt,0));
   const max=Math.max(1,...months.map(m=>m.total));
   const thisMonth=months[5].total,lastMonth=months[4].total;
-  const owed=Object.values(S.orders).reduce((s,o)=>s+Math.max(0,balance(o)||0),0);
+  const owed=Object.values(S.orders).reduce((s,o)=>s+Math.max(0,balance(o)||0),0)+Object.values(S.invoices).filter(i=>!linkedOrder(i)&&isOpen(i)).reduce((s,i)=>s+Math.max(0,invBalance(i)),0);
+  const overdue=Object.values(S.invoices).filter(i=>invStatus(i)==="Overdue");
   const doneMonth=Object.values(S.orders).filter(o=>(o.collectedAt||"").startsWith(ym)).length;
   const counts={};Object.values(S.orders).forEach(o=>{const k=(o.garment||"Other").trim().toLowerCase();if(!counts[k])counts[k]={n:0,label:(o.garment||"Other").trim()};counts[k].n++});
   const top=Object.values(counts).sort((a,b)=>b.n-a.n).slice(0,6);const tmax=Math.max(1,...top.map(x=>x.n));
@@ -679,6 +973,7 @@ function renderMoney(){
     <div class="stat"><b>${money(owed)}</b><span>still owed</span></div>
     <div class="stat"><b>${doneMonth}</b><span>collected this month</span></div>
   </div>
+  ${overdue.length?`<div class="note">${overdue.length} invoice${overdue.length>1?"s are":" is"} overdue, ${money(overdue.reduce((s,i)=>s+Math.max(0,invBalance(i)),0))} in total. <a href="#" onclick="S.ifilter='overdue';go('invoices');return false">See overdue invoices</a></div>`:""}
   <div class="panel">
     <div class="row spread"><h3>Money received, last 6 months</h3><span class="muted" style="font-size:.8rem">${lastMonth?`Last month ${money(lastMonth)}`:""}</span></div>
     <div class="bars">${months.map((m,i)=>`<div class="bar ${i===5?"now":""}"><small>${m.total?money(Math.round(m.total)):""}</small><i style="height:${Math.round(m.total/max*120)}px"></i><span>${m.label}</span></div>`).join("")}</div>
@@ -704,6 +999,15 @@ function renderSettings(){
     <label class="f">Address<input id="sh-address" value="${esc(S.shop.address)}"></label>
     <div class="grid2"><label class="f">Currency symbol<input id="sh-cur" value="${esc(S.shop.currency||"$")}"></label><label class="f">Country code for WhatsApp<input id="sh-cc" inputmode="numeric" value="${esc(S.shop.countryCode||"263")}"></label></div>
     <button class="btn primary" style="align-self:flex-start" onclick="saveShop()">Save shop details</button>
+  </div>
+
+  <div class="panel">
+    <h3>Invoices</h3>
+    <div class="grid2"><label class="f">Number prefix<input id="iv-prefix" value="${esc(S.shop.invPrefix??"INV-")}"></label><label class="f">Next invoice number<input id="iv-next" inputmode="numeric" value="${esc(nextInvoiceNumber().n)}"></label></div>
+    <div class="grid2"><label class="f">Days to pay<input id="iv-days" inputmode="numeric" value="${esc(S.shop.invDays??7)}"></label><label class="f">Default tax %<input id="iv-tax" inputmode="decimal" value="${esc(S.shop.invTax??"")}" placeholder="0"></label></div>
+    <label class="f">How to pay (shown on every invoice)<textarea id="iv-pay" placeholder="e.g. EcoCash 077 123 4567 (R. Moyo), or bank name, account name and number">${esc(S.shop.invPay)}</textarea></label>
+    <label class="f">Default notes<textarea id="iv-notes" placeholder="e.g. Garments not collected within 30 days may be sold.">${esc(S.shop.invNotes)}</textarea></label>
+    <button class="btn primary" style="align-self:flex-start" onclick="saveInvSettings()">Save invoice settings</button>
   </div>
 
   <div class="panel">
@@ -737,6 +1041,10 @@ async function saveShop(){
   await saveShopData({name:val("sh-name"),phone:val("sh-phone"),address:val("sh-address"),currency:val("sh-cur")||"$",countryCode:val("sh-cc").replace(/\D/g,"")||"263",updatedAt:now()});
   toast("Shop details saved");$("#shopname").textContent=S.shop.name||"Order Book";
 }
+async function saveInvSettings(){
+  await saveShopData({invPrefix:val("iv-prefix"),invNext:Math.max(1,parseInt(val("iv-next"),10)||1),invDays:Math.max(0,parseInt(val("iv-days"),10)||0),invTax:num(val("iv-tax")),invPay:val("iv-pay"),invNotes:val("iv-notes")});
+  toast("Invoice settings saved");
+}
 async function saveAi(){
   const key=val("ai-key"),model=val("ai-model")||DEFAULT_MODEL;
   if(!key){S.aiTest={ok:false,msg:"Paste your Gemini key first."};return render()}
@@ -755,7 +1063,7 @@ async function exportBackup(){
   try{
     const photos={};for(const [k,b] of await IDB.entries("photos"))photos[k]=await blobToDataUrl(b);
     const shop={...S.shop};delete shop.geminiKey;
-    const data={app:"order-book",version:1,exportedAt:now(),clients:S.clients,orders:S.orders,fabrics:S.fabrics,shop,photos};
+    const data={app:"order-book",version:1,exportedAt:now(),clients:S.clients,orders:S.orders,fabrics:S.fabrics,invoices:S.invoices,shop,photos};
     const name=`order-book-backup-${today()}.json`;
     const blob=new Blob([JSON.stringify(data)],{type:"application/json"});
     const file=new File([blob],name,{type:"application/json"});
@@ -920,11 +1228,11 @@ function errMsg(e){
 }
 function copy(t,msg){try{navigator.clipboard.writeText(t).then(()=>toast(msg||"Copied"),()=>toast("Select the text to copy it"))}catch(e){toast("Select the text to copy it")}}
 
-const TAB_OF={orders:"orders",order:"orders",orderForm:"orders",clients:"clients",client:"clients",clientForm:"clients",fabric:"fabric",fabricForm:"fabric",money:"money",scan:"scan",settings:"settings"};
+const TAB_OF={orders:"orders",order:"orders",orderForm:"orders",clients:"clients",client:"clients",clientForm:"clients",fabric:"fabric",fabricForm:"fabric",invoices:"invoices",invoice:"invoices",invoiceForm:"invoices",money:"money",scan:"scan",settings:"settings"};
 function render(){
   if(!S.ready)return;
-  ["orders","clients","fabric","money","scan","settings"].forEach(t=>$("#tab-"+t).setAttribute("aria-current",TAB_OF[S.view]===t));
-  const v={orders:renderOrders,order:renderOrder,clients:renderClients,client:renderClient,clientForm:renderClientForm,orderForm:renderOrderForm,fabric:renderFabric,fabricForm:renderFabricForm,money:renderMoney,scan:renderScan,settings:renderSettings}[S.view];
+  ["orders","clients","invoices","fabric","money","scan","settings"].forEach(t=>$("#tab-"+t).setAttribute("aria-current",TAB_OF[S.view]===t));
+  const v={orders:renderOrders,order:renderOrder,clients:renderClients,client:renderClient,clientForm:renderClientForm,orderForm:renderOrderForm,fabric:renderFabric,fabricForm:renderFabricForm,invoices:renderInvoices,invoice:renderInvoice,invoiceForm:renderInvoiceForm,money:renderMoney,scan:renderScan,settings:renderSettings}[S.view];
   $("#main").innerHTML=v();
   $("#shopname").textContent=S.shop.name||"Order Book";
   if(S.view==="settings")showUsage();
